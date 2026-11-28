@@ -1,0 +1,65 @@
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      # A test whose tool is missing fails instead of skipping.
+      CXX_CHECK_HOOKS_REQUIRE_TOOLS: "1"
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install the C++ tools (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build iwyu clang
+
+      - name: Install the C++ tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install cmake ninja include-what-you-use
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install the package and its dev group
+        run: uv sync
+
+      - name: Lint
+        run: |
+          uvx ruff@0.17.4 check
+          uvx ruff@0.17.4 format --check
+
+      - name: Tests
+        if: runner.os == 'macOS'
+        run: uv run pytest -rs
+
+      # GCC writes no -include-pch for a precompiled header, so the
+      # precompiled-header case runs on its own with clang.
+      - name: Tests (GCC)
+        if: runner.os == 'Linux'
+        run: uv run pytest -rs -k "not precompiled_header"
+
+      - name: Precompiled header (clang)
+        if: runner.os == 'Linux'
+        env:
+          CXX: clang++
+        run: uv run pytest -rs -k precompiled_header tests/test_tidy_oracle.py
+
+      - name: Tests through pre-commit
+        run: uv run --with pre-commit pytest -rs -m slow
+
+      - name: Tests on Python 3.9
+        run: >
+          uv run --isolated --no-project --python 3.9 --with pytest --with-editable .
+          pytest -rs -p no:cacheprovider
+          tests/test_tidy_text.py tests/test_config.py tests/test_config_paths.py
+          tests/test_refresh_database.py tests/test_manifest.py tests/test_system_includes.py
