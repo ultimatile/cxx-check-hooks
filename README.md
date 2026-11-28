@@ -40,7 +40,7 @@ pre-commit replaces the hook's list with yours, so the list must name the `clang
 
 ## Configuration
 
-Each hook reads its table of `.cxx-check-hooks.toml` at the project's git top level; `--config FILE` names another file. A key the tables do not define, a value of another type, and a path in `headers`, `sources`, `untracked`, `submodules`, `mapping-files`, `map-headers`, `read` or `template-dirs` that does not exist each stop the hook with a message naming it. An empty array is no error: `headers = []` checks no header.
+Each hook reads its table of `.cxx-check-hooks.toml` at the project's git top level; `--config FILE` names another file. A key the tables do not define, a value of another type, and a path in `headers`, `sources`, `untracked`, `submodules`, `mapping-files`, `map-headers`, `read` or `template-dirs` that does not exist each stop the hook with a message naming it. An empty `headers` array is no error: the `iwyu` hook then checks no header and none of the table's paths.
 
 ```toml
 [iwyu]
@@ -96,7 +96,7 @@ baseline = ".clang-tidy-baseline"
 
 The `iwyu` table needs `configure`, `build-dir`, `headers` and `sources`; the `clang-tidy` table needs `sources`. `build-dir`, `sources`, `read` and `template-dirs` of `[clang-tidy]` are relative to the tree analyzed, which `--root` can make another one; `baseline` is relative to the project.
 
-The `iwyu` hook checks the configure's output by its inode and modification time: a configure that leaves an existing `compile_commands.json` in place, as one that does not export compile commands does, stops the hook. The hook removes no file itself, so a project whose configure generates headers lists their removal as one of the `configure` commands, as the first command above does.
+The `iwyu` hook checks the configure's output by its inode and modification time: a configure that leaves an existing `compile_commands.json` in place, as one that does not export compile commands does, stops the hook. The hook removes no file of the project itself, so a project whose configure generates headers lists their removal as one of the `configure` commands, as the first command above does.
 
 ## Running by hand
 

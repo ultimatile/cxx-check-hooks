@@ -1,5 +1,5 @@
-"""The compile database must be rewritten by the configure, and the hook
-itself removes and renames nothing."""
+"""The compile database must be rewritten by the configure, and
+refresh_database itself removes and renames nothing."""
 
 from __future__ import annotations
 

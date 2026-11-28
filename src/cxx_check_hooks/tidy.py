@@ -135,9 +135,9 @@ def _same(a: str, b: str) -> bool:
 
 def _wheel() -> tuple[str, Path] | None:
     """The version of the clang-tidy distribution beside this package and its
-    clang-tidy binary, located from the distribution's file list, which holds
-    it in every wheel (the 21.1.6 and 22.1.0 wheels have no public
-    get_executable); None without the distribution."""
+    clang-tidy binary, located from the distribution's file list (the 21.1.6
+    and 22.1.0 wheels have no public get_executable), stopping when the list
+    holds none; None without the distribution."""
     try:
         dist = importlib.metadata.distribution("clang-tidy")
     except importlib.metadata.PackageNotFoundError:
@@ -516,6 +516,7 @@ def _analyze(
                 "--ignore-submodules=untracked",
             ],
             Path(root),
+            binary=True,
         )
         if status.returncode != 0:
             die(
@@ -534,13 +535,14 @@ def _analyze(
                 *guarded,
             ],
             Path(root),
+            binary=True,
         )
         if ignored.returncode != 0:
             die(
                 "git ls-files failed, so whether the working tree is HEAD cannot be checked"
             )
-        lines = [os.fsencode(x) for x in status.stdout.split("\n")]
-        lines += [b"!! " + os.fsencode(x) for x in ignored.stdout.split("\n") if x]
+        lines = status.stdout.split(b"\n")
+        lines += [b"!! " + x for x in ignored.stdout.split(b"\n") if x]
         dirty = [x for x in tt.drop_editor_files(lines, status=True) if x]
         if _git_ok(root):
             dirty += [
@@ -561,13 +563,11 @@ def _analyze(
     # holds entries nobody else reproduces.
     if mode == "update" and _git_ok(root):
         found = run(
-            ["git", "-C", root, "ls-files", "--others", "--", *guarded], Path(root)
+            ["git", "-C", root, "ls-files", "--others", "--", *guarded],
+            Path(root),
+            binary=True,
         ).stdout
-        listed = [
-            os.fsdecode(x)
-            for x in tt.drop_editor_files(os.fsencode(found).split(b"\n"))
-            if x
-        ]
+        listed = [os.fsdecode(x) for x in tt.drop_editor_files(found.split(b"\n")) if x]
         listed += [
             p
             for p in _unvouched(
@@ -735,15 +735,13 @@ def _analyze(
             *patterns,
         ],
         Path(root),
+        binary=True,
     )
-    raw = os.fsencode(result.stdout)
+    raw = result.stdout
     if result.returncode != 0:
-        errors = [
-            x
-            for x in result.stdout.splitlines()
-            if re.search(r": (error|fatal error):", x)
-        ]
-        for x in errors or result.stdout.splitlines()[-20:]:
+        out_lines = os.fsdecode(raw).splitlines()
+        errors = [x for x in out_lines if re.search(r": (error|fatal error):", x)]
+        for x in errors or out_lines[-20:]:
             print(x, file=sys.stderr)
         details = []
         for var in ("CPLUS_INCLUDE_PATH", "C_INCLUDE_PATH", "CPATH"):

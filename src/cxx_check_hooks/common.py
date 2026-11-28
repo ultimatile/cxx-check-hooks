@@ -5,12 +5,13 @@
 # https://github.com/r-ccs-cms/tcapi-backend-cytnx/tree/ca92a33350e408ec4118183818de9fb49949f1e3/scripts
 # Copyright 2025 ultimatile. Licensed under the Apache License, Version 2.0.
 # Changes from upstream: every command takes its working directory explicitly
-# instead of defaulting to the script's repository; the untracked-file listing
-# finds the submodule holding a directory itself; run_checked also stops,
-# naming the command, when the command cannot be started; find_executable
-# returns None for its caller to report instead of stopping; refresh_database replaces
-# the removal of the compile database before configuring with a check that
-# the configure rewrote it.
+# instead of defaulting to the script's repository, and run can also return
+# the output as bytes; the untracked-file listing finds the submodule holding
+# a directory itself; run_checked also stops, naming the command, when the
+# command cannot be started; find_executable returns None for its caller to
+# report instead of stopping; refresh_database replaces the removal of the
+# compile database before configuring with a check that the configure
+# rewrote it.
 """Helpers shared by the include-what-you-use and clang-tidy baseline hooks."""
 
 from __future__ import annotations
@@ -37,11 +38,15 @@ def die(message: str, *details: str) -> NoReturn:
 
 
 def run(
-    args: Sequence[str], cwd: Path, env: dict[str, str] | None = None
+    args: Sequence[str],
+    cwd: Path,
+    env: dict[str, str] | None = None,
+    binary: bool = False,
 ) -> subprocess.CompletedProcess:
     """args run to completion in cwd, with stderr in stdout. The output is
-    decoded as file names are, not as text, which would turn a carriage
-    return in a file name git prints into a newline."""
+    bytes with binary, and otherwise decoded as file names are, not as text,
+    which would turn a carriage return in a file name git prints into a
+    newline."""
     result = subprocess.run(
         list(args),
         check=False,
@@ -51,7 +56,8 @@ def run(
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
     )
-    result.stdout = os.fsdecode(result.stdout)
+    if not binary:
+        result.stdout = os.fsdecode(result.stdout)
     return result
 
 
@@ -178,8 +184,8 @@ def refresh_database(
     env: dict[str, str] | None = None,
 ) -> None:
     """Runs the configure commands in cwd and stops unless they wrote
-    database afresh: afterwards it must be a regular file whose inode or
-    modification time differs from before. CMake rewrites the database on
+    database afresh: afterwards it must be a regular file, or a symbolic link
+    to one, whose inode or modification time differs from before. CMake rewrites the database on
     every configure that exports it, even with unchanged content, and leaves
     it untouched on one that does not, so a stale database is not read as
     current. The function itself removes and renames no file."""
