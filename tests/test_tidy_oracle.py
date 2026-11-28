@@ -1,0 +1,629 @@
+"""The port against the original tidy-count.sh, vendored in tests/oracle.
+
+Each case runs both on the same tree and build, in the fallback comparison
+(an explicit --baseline, --root and BUILD_DIR), and requires the baselines
+they write to be equal apart from the header line, or both to stop.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+
+import pytest
+from conftest import body, diagnostics, git_init, need, sh, skip_unless_required
+
+pytestmark = pytest.mark.usefixtures("tools")
+
+
+@pytest.fixture
+def tools():
+    need("cmake", "ninja", "clang-tidy-wheel")
+
+
+def update_both(p, build=None, root=None, cwd=None, env=None):
+    build = build or p.root / "build"
+    root = root or p.root
+    o = p.oracle_tidy(
+        "--update", "--baseline", p.tmp / "oracle.txt", "--root", root, build, env=env
+    )
+    q = p.port_tidy(
+        "--update",
+        "--baseline",
+        p.tmp / "port.txt",
+        "--root",
+        root,
+        build,
+        cwd=cwd,
+        env=env,
+    )
+    return o, q
+
+
+def assert_same_update(p, **kw):
+    o, q = update_both(p, **kw)
+    assert o.returncode == 0, o.stderr.decode()
+    assert q.returncode == 0, q.stderr.decode()
+    assert body(p.tmp / "port.txt") == body(p.tmp / "oracle.txt")
+    return (p.tmp / "port.txt").read_bytes()
+
+
+def check_both(p, build=None):
+    build = build or p.root / "build"
+    o = p.oracle_tidy(
+        "--check", "--baseline", p.tmp / "oracle.txt", "--root", p.root, build
+    )
+    q = p.port_tidy(
+        "--check", "--baseline", p.tmp / "oracle.txt", "--root", p.root, build
+    )
+    return o, q
+
+
+def assert_both_stop(p, oracle_says: bytes, port_says: bytes, build=None):
+    o, q = update_both(p, build=build)
+    assert o.returncode != 0 and oracle_says in o.stderr, o.stderr.decode()
+    assert q.returncode != 0 and port_says in q.stderr, q.stderr.decode()
+
+
+def test_basic(project):
+    p = project("tidy/basic")
+    p.configure()
+    out = assert_same_update(p)
+    # The keys the fixture is built to reach.
+    assert b"<build>/include/fixture/config.hpp\treadability-magic-numbers" in out
+    assert b"#912182092-1403681713" in out  # the non-ASCII NOLINTBEGIN block
+    assert b"\tsource/a.cpp\t// NOLINTNEXTLINE(readability-magic-numbers)" in out
+
+
+def test_each_checks_the_others_baseline(project):
+    p = project("tidy/basic")
+    p.configure()
+    assert_same_update(p)
+    build = p.root / "build"
+    q = p.port_tidy(
+        "--check", "--baseline", p.tmp / "oracle.txt", "--root", p.root, build
+    )
+    o = p.oracle_tidy(
+        "--check", "--baseline", p.tmp / "port.txt", "--root", p.root, build
+    )
+    assert q.returncode == 0, q.stderr.decode()
+    assert o.returncode == 0, o.stderr.decode()
+
+
+MUTATIONS = {
+    "add-warning": {
+        "source/b.cpp": '#include "fixture/util.hpp"\nint b_value() { return util_answer() + 99; }\nint* b_null2() { return 0; }\n'
+    },
+    "move-line": {
+        "source/b.cpp": '\n\n#include "fixture/util.hpp"\n\nint b_value() { return util_answer() + 99; }\n\n// NOLINTBEGIN(readability-magic-numbers): fixture block with non-ASCII text\n// café → résumé\nint b_block() { return 31337; }\n// NOLINTEND(readability-magic-numbers)\n'
+    },
+    "edit-block": {
+        "source/b.cpp": '#include "fixture/util.hpp"\n\nint b_value() { return util_answer() + 99; }\n\n// NOLINTBEGIN(readability-magic-numbers): fixture block with non-ASCII text\n// café → résumé, edited\nint b_block() { return 31337; }\n// NOLINTEND(readability-magic-numbers)\n'
+    },
+    "add-source": {"source/c.cpp": "int* c_null() { return 0; }\n"},
+    "remove-source": {"source/b.cpp": None},
+}
+
+
+@pytest.mark.parametrize("name", sorted(MUTATIONS))
+def test_check_after_mutation(project, name):
+    p = project("tidy/basic")
+    p.configure()
+    assert_same_update(p)
+    p.write(MUTATIONS[name])
+    o, q = check_both(p)
+    assert q.returncode == o.returncode, (o.stderr.decode(), q.stderr.decode())
+    assert diagnostics(q.stderr) == diagnostics(o.stderr)
+    if name == "move-line":
+        assert q.returncode == 0
+    else:
+        assert q.returncode == 1
+
+
+def test_check_after_option_change(project):
+    p = project("tidy/basic")
+    p.configure()
+    assert_same_update(p)
+    p.configure("-DCMAKE_CXX_FLAGS=-DEXTRA_FLAG=2")
+    o, q = check_both(p)
+    assert o.returncode == q.returncode == 1
+    assert b"compile options differ from the baseline; nothing was compared" in o.stderr
+    assert diagnostics(q.stderr) == diagnostics(o.stderr)
+
+
+def test_update_refuses_untracked_source(project):
+    p = project("tidy/basic")
+    git_init(p.root, p.env)
+    p.configure()
+    p.write({"source/stray.cpp": "int stray() { return 0; }\n"})
+    assert_both_stop(
+        p,
+        b"--update would record files git does not track",
+        b"--update would record files git does not track",
+    )
+
+
+VARIANTS = {
+    "dotdot": {
+        "include/fixture/dd.hpp": "#pragma once\ninline int dd() { return 2024; }\n",
+        "source/c.cpp": '#include "../include/fixture/dd.hpp"\nint c() { return dd(); }\n',
+        "source/d.cpp": '#include "fixture/dd.hpp"\nint d() { return dd(); }\n',
+    },
+    "multiline-message": {
+        ".clang-tidy": "Checks: '-*,clang-diagnostic-deprecated-declarations,readability-magic-numbers'\nHeaderFilterRegex: '.*/include/.*'\n",
+        "source/c.cpp": '[[deprecated("first line\\nsecond [not-checks] line")]] int old();\nint c() { return old(); }\n',
+    },
+    "duplicate-line": {
+        "source/c.cpp": "int* c1() {\n  return 0;\n}\nint* c2() {\n  return 0;\n}\n",
+    },
+    "template-nolint": {
+        "include/fixture/tmpl.hpp.in": "#pragma once\ninline int tmpl() { return @FIXTURE_VALUE@; }  // NOLINT(readability-magic-numbers): filled in by CMake\n",
+        "source/c.cpp": '#include "fixture/tmpl.hpp"\nint c() { return tmpl(); }\n',
+    },
+    "options-naming-dirs": {
+        "extra.cmake": (
+            'target_compile_definitions(fixture PRIVATE "SRC_DIR=${CMAKE_SOURCE_DIR}/x" "BIN_DIR=\\"${CMAKE_BINARY_DIR}/y\\"")\n'
+            'target_compile_options(fixture PRIVATE "SHELL:-include ${CMAKE_SOURCE_DIR}/include/fixture/pre.hpp")\n'
+        ),
+        "include/fixture/pre.hpp": "#pragma once\n",
+    },
+    "include-symlink": {
+        "extra/linked.hpp": "#pragma once\ninline int linked() {\n  return 5;  // NOLINT(readability-magic-numbers): reached through a link\n}\n",
+        "include/fixture/linked": b"",  # replaced by a symbolic link below
+    },
+    "source-symlink": {
+        "more/x.cpp": "int x_unbuilt() { return 0; }\n",
+        "source/linked": b"",
+    },
+    "nextline-at-eof": {
+        "include/fixture/eof.hpp": "#pragma once\ninline int eof() { return 1; }\n// NOLINTNEXTLINE(readability-magic-numbers): nothing follows",
+    },
+    "nolint-after-block-comment": {
+        "source/c.cpp": "/* lead */ int* c() { return 0; }  // NOLINT(modernize-use-nullptr): after a block comment\n",
+    },
+    "non-ascii-line": {
+        "source/c.cpp": "int* c() { return 0; }  // café\n",
+    },
+    "option-forms": {
+        "extra.cmake": (
+            'target_compile_options(fixture PRIVATE "SHELL:-imacros ${CMAKE_SOURCE_DIR}/include/fixture/m1.h"'
+            ' "-imacros${CMAKE_SOURCE_DIR}/include/fixture/m2.h" -UJOINED "SHELL:-U SEPARATE"'
+            ' "SHELL:-D ZETA=1" "SHELL:-D ALPHA=2")\n'
+        ),
+        "include/fixture/m1.h": "#define M1 1\n",
+        "include/fixture/m2.h": "#define M2 2\n",
+    },
+    "json-escape": {
+        "extra.cmake": 'target_compile_definitions(fixture PRIVATE "TABBED=\\"a\tb\\"")\n',
+    },
+}
+
+
+def _variant(project, name):
+    p = project("tidy/basic")
+    p.write(VARIANTS[name])
+    if name == "include-symlink":
+        (p.root / "include/fixture/linked").unlink()
+        os.symlink("../../extra", p.root / "include/fixture/linked")
+        p.write(
+            {
+                "source/c.cpp": '#include "fixture/linked/linked.hpp"\nint c() { return linked(); }\n'
+            }
+        )
+    if name == "source-symlink":
+        (p.root / "source/linked").unlink()
+        os.symlink("../more", p.root / "source/linked")
+    return p
+
+
+@pytest.mark.parametrize("name", sorted(VARIANTS))
+def test_variant(project, name):
+    p = _variant(project, name)
+    p.configure()
+    out = assert_same_update(p)
+    if name == "duplicate-line":
+        assert (
+            b"2\twarning\tsource/c.cpp\tmodernize-use-nullptr\tuse nullptr\treturn 0;"
+            in out
+        )
+    if name == "options-naming-dirs":
+        assert (
+            b"<root>/x" in out
+            and b"<build>/y" in out
+            and b"-include <root>/include/fixture/pre.hpp" in out
+        )
+    if name == "include-symlink":
+        assert b"nolint\tinclude/fixture/linked/linked.hpp" in out
+    if name == "template-nolint":
+        assert (
+            b"nolint\t<build>/include/fixture/tmpl.hpp\tinline int tmpl() { return 7; }"
+            in out
+        )
+        assert (
+            b"nolint\tinclude/fixture/tmpl.hpp.in\tinline int tmpl() { return @FIXTURE_VALUE@; }"
+            in out
+        )
+    if name == "option-forms":
+        assert (
+            b"-imacros <root>/include/fixture/m1.h" in out
+            and b"-UJOINED -U SEPARATE" in out
+        )
+        assert b"-D ZETA=1 -D ALPHA=2" in out
+
+
+def test_precompiled_header(project):
+    """CMake's -Xclang -include-pch and -Xclang -include forms. clang-tidy
+    cannot read a PCH another clang built, so the build is compiled for the
+    compiler's own -E run and the analysis is a fake runner's."""
+    p = project("tidy/basic")
+    p.write(
+        {
+            "extra.cmake": "target_precompile_headers(fixture PRIVATE include/fixture/util.hpp)\n"
+        }
+    )
+    build = p.configure()
+    sh(["cmake", "--build", build], p.root, p.env)
+    db = (build / "compile_commands.json").read_bytes()
+    if b"-include-pch" not in db:
+        skip_unless_required("this compiler's precompiled headers use no -include-pch")
+    env = fake(p, RAW_CASES["llvm21"](p))
+    out = assert_same_update(p, env=env)
+    assert b"-include-pch <build>/" in out and b"-include <build>/" in out
+
+
+def test_no_recorded_options(project):
+    p = project("tidy/basic")
+    p.write(
+        {
+            "CMakeLists.txt": (
+                "cmake_minimum_required(VERSION 3.20)\nproject(fixture CXX)\n"
+                "file(GLOB sources CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/source/*.cpp)\n"
+                "add_library(fixture ${sources})\ntarget_include_directories(fixture PRIVATE include)\n"
+            ),
+            "source/a.cpp": "int* a() { return 0; }\n",
+            "source/b.cpp": "int b() { return 9; }\n",
+            "include/fixture/config.hpp.in": None,
+        }
+    )
+    p.configure()
+    out = assert_same_update(p)
+    assert b"config\tsource/a.cpp\t-\n" in out
+
+
+def test_root_through_symlink(project, tmp_path):
+    p = project("tidy/basic")
+    link = tmp_path / "fx-link"
+    os.symlink(p.root, link)
+    p.configure(source=link)
+    assert_same_update(p, build=link / "build", root=p.root)
+
+
+def test_dotdot_across_symlink_stops(project):
+    p = project("tidy/basic")
+    p.write(
+        {
+            "other/deep/.keep": "",
+            "other/w.hpp": "#pragma once\ninline int w() { return 31; }\n",
+            "source/c.cpp": '#include "fixture/lnk/../w.hpp"\nint c() { return w(); }\n',
+        }
+    )
+    os.symlink("../../other/deep", p.root / "include/fixture/lnk")
+    p.configure()
+    o, q = update_both(p)
+    assert o.returncode != 0 and q.returncode != 0
+    assert (
+        b"which this script reads as" in o.stderr or b"which is not a file" in o.stderr
+    ), o.stderr.decode()
+    assert diagnostics(q.stderr) == diagnostics(o.stderr)
+
+
+def test_unfilled_template_stops(project):
+    p = project("tidy/basic")
+    p.write({"include/fixture/nofill.h.in": "#pragma once\n"})
+    p.configure()
+    assert_both_stop(p, b"has no filled-in header", b"has no filled-in header")
+
+
+def test_response_file_stops(project):
+    p = project("tidy/basic")
+    p.write(
+        {
+            "flags.rsp": "-DFROM_RSP=1\n",
+            "extra.cmake": 'target_compile_options(fixture PRIVATE "@${CMAKE_SOURCE_DIR}/flags.rsp")\n',
+        }
+    )
+    p.configure()
+    assert_both_stop(
+        p,
+        b"the compile command above reads a response file",
+        b"a compile command reads a response file",
+    )
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin",
+    reason="the original's reading of a NUL byte is macOS awk's",
+)
+def test_nul_byte(project):
+    p = project("tidy/basic")
+    p.write(
+        {
+            "source/c.cpp": b"// NOLINTBEGIN(readability-magic-numbers): a NUL byte follows\n// a\0b\nint c() { return 8080; }\n// NOLINTEND(readability-magic-numbers)\n",
+        }
+    )
+    p.configure()
+    assert_same_update(p)
+
+
+def test_base_tree_without_configuration(project, tmp_path):
+    base = project("tidy/basic", name="base")
+    base.write(
+        {
+            ".cxx-check-hooks.toml": None,
+            "source/c.cpp": "int* c() { return 0; }  // NOLINT(modernize-use-nullptr): base only\n",
+        }
+    )
+    cur = project("tidy/basic", name="current")
+    cur.write({"source/b.cpp": "int b() { return 77; }\n"})
+    base.configure()
+    o = base.oracle_tidy(
+        "--update",
+        "--baseline",
+        tmp_path / "oracle.txt",
+        "--root",
+        base.root,
+        base.root / "build",
+    )
+    q = cur.port_tidy(
+        "--update",
+        "--baseline",
+        tmp_path / "port.txt",
+        "--root",
+        base.root,
+        base.root / "build",
+    )
+    assert o.returncode == 0, o.stderr.decode()
+    assert q.returncode == 0, q.stderr.decode()
+    assert body(tmp_path / "port.txt") == body(tmp_path / "oracle.txt")
+    assert b"base only" in (tmp_path / "port.txt").read_bytes()
+
+
+# --- A fake runner, so that both read the same crafted output ----------------
+
+FAKE_TIDY = (
+    "#!/bin/sh\necho 'LLVM (http://llvm.org/):'\necho '  LLVM version {version}'\n"
+)
+FAKE_RUNNER = "#!/bin/sh\ncat {raw}\nexit {status}\n"
+
+
+def fake(p, raw: str, status: int = 0, version: str = "23.1.4"):
+    d = p.tmp / "fakebin"
+    d.mkdir(exist_ok=True)
+    (p.tmp / "raw.txt").write_bytes(raw.replace("{root}", str(p.root)).encode())
+    (d / "clang-tidy").write_text(FAKE_TIDY.format(version=version))
+    (d / "run-clang-tidy").write_text(
+        FAKE_RUNNER.format(raw=p.tmp / "raw.txt", status=status)
+    )
+    for f in d.iterdir():
+        f.chmod(0o755)
+    env = dict(p.env)
+    env["CLANG_TIDY"] = str(d / "clang-tidy")
+    return env
+
+
+def header(p, name, llvm23=False):
+    path = f"{p.root}/source/{name}"
+    # LLVM 23 quotes the source as shlex.quote does, which leaves a path of
+    # safe characters as it is.
+    return (
+        f"[1/2][0.1s] {sys.executable} clang-tidy -p=x {path}"
+        if llvm23
+        else f"[1/2] clang-tidy -p=x {path}"
+    )
+
+
+RAW_CASES = {
+    "llvm21": lambda p: (
+        "Running clang-tidy for 2 files out of 2 in compilation database ...\n"
+        f"{header(p, 'a.cpp')}\n"
+        f"{p.root}/source/a.cpp:5:14: warning: statement should be inside braces [readability-braces-around-statements]\n"
+        "    5 |   if (x > 0) return util_answer();\n      |              ^\n"
+        f"{p.root}/source/a.cpp:3:1: warning: a message that\nspans [lines] here [readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers]\n"
+        f"{p.root}/source/a.cpp:3:1: note: this fix will not be applied\n"
+        f"{p.root}/source/a.cpp:2:1: warning: empty line below [readability-magic-numbers]\n"
+        "Suppressed 12 warnings (10 in non-user code, 2 NOLINT).\n"
+        f"{header(p, 'b.cpp')}\n"
+        f"{p.root}/source/b.cpp:3:30: warning: 99 is a magic number [readability-magic-numbers]\n"
+        "Suppressed 1 warnings (1 NOLINT).\n"
+    ),
+    "llvm23": lambda p: (
+        "Running clang-tidy in 4 threads for 2 files out of 2 in compilation database ...\n"
+        f"{header(p, 'a.cpp', True)}\n"
+        "[1/1] (1/2) Processing file " + f"{p.root}/source/a.cpp.\n"
+        "Suppressed 3 warnings (3 NOLINT).\n"
+        "[1/1] (2/2) Processing file " + f"{p.root}/source/a.cpp.\n"
+        "Suppressed 5 warnings (5 NOLINT).\n"
+        f"{header(p, 'b.cpp', True)}\n"
+        f"../source/../include/fixture/util.hpp:4:35: warning: 42 is a magic number [readability-magic-numbers]\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(RAW_CASES))
+def test_crafted_output(project, name):
+    p = project("tidy/basic")
+    p.write(
+        {
+            "source/a.cpp": "int a();\n\nint a() { return 1; }\nint x;\nint y() { if (1) return 2; return 3; }\n"
+        }
+    )
+    p.configure()
+    env = fake(p, RAW_CASES[name](p))
+    assert_same_update(p, env=env)
+
+
+STOP_CASES = {
+    "no-check-list": (
+        "Running clang-tidy for 2 files out of 2\n[1/2] x {a}\n{root}/source/a.cpp:1:1: warning: no list here\n",
+        b"has no [checks] list",
+    ),
+    "count-mismatch": (
+        "Running clang-tidy for 1 files out of 2\n[1/2] x {a}\n[2/2] x {b}\n",
+        b"analyzed 1 files, but 2 sources",
+    ),
+    "unknown-header": (
+        "Running clang-tidy for 2 files out of 2\n[1/2] x {root}/source/zzz.cpp\n",
+        b"could not attribute",
+    ),
+    "missing-header": (
+        "Running clang-tidy for 2 files out of 2\n[1/2] x {a}\n",
+        b"could not attribute",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(STOP_CASES))
+def test_crafted_output_stops(project, name):
+    p = project("tidy/basic")
+    p.configure()
+    raw, says = STOP_CASES[name]
+    raw = raw.replace("{a}", f"{p.root}/source/a.cpp").replace(
+        "{b}", f"{p.root}/source/b.cpp"
+    )
+    env = fake(p, raw)
+    o, q = update_both(p, env=env)
+    assert o.returncode != 0 and says in o.stderr, o.stderr.decode()
+    assert q.returncode != 0 and says in q.stderr, q.stderr.decode()
+
+
+@pytest.mark.skipif(
+    not os.environ.get("CXX_CHECK_HOOKS_TEST_CLANG_TIDY"),
+    reason="CXX_CHECK_HOOKS_TEST_CLANG_TIDY names no other clang-tidy",
+)
+def test_other_clang_tidy(project):
+    other = os.environ["CXX_CHECK_HOOKS_TEST_CLANG_TIDY"]
+    here = os.path.dirname(other)
+    assert any(
+        os.access(os.path.join(here, r), os.X_OK)
+        for r in ("run-clang-tidy", "run-clang-tidy.py")
+    )
+    p = project("tidy/basic")
+    p.configure()
+    env = dict(p.env)
+    env["CLANG_TIDY"] = other
+    out = assert_same_update(p, env=env)
+    major = (
+        sh([other, "--version"], p.root, env)
+        .stdout.split(b"LLVM version ", 1)[1]
+        .split(b".")[0]
+    )
+    assert out.split(b"\n")[1].startswith(b"version\tLLVM version " + major + b".")
+
+
+def test_port_alone_refuses_untracked_behind_symlink(project):
+    p = project("tidy/basic")
+    p.write({"real/tracked.hpp": "#pragma once\n"})
+    os.symlink("../../real", p.root / "include/fixture/link")
+    git_init(p.root, p.env)
+    p.write({"real/untracked.hpp": "#pragma once\n"})
+    p.configure()
+    q = p.port_tidy(
+        "--update", "--baseline", p.tmp / "port.txt", "--root", p.root, p.root / "build"
+    )
+    assert q.returncode != 0
+    assert b"--update would record files git does not track" in q.stderr
+    assert b"include/fixture/link/untracked.hpp" in q.stderr
+    assert b"tracked.hpp\n" not in q.stderr.replace(b"untracked.hpp", b"")
+
+
+def test_port_alone_counts_unbuilt_cc(project):
+    p = project("tidy/basic")
+    p.write({"source/unbuilt.cc": "int unbuilt() { return 0; }\n"})
+    p.configure()
+    q = p.port_tidy(
+        "--update", "--baseline", p.tmp / "port.txt", "--root", p.root, p.root / "build"
+    )
+    assert (
+        q.returncode != 0
+        and b"so they would not be analyzed" in q.stderr
+        and b"unbuilt.cc" in q.stderr
+    )
+
+
+def test_fixture_is_tracked_by_git():
+    """No fixture file falls under the repository's .gitignore."""
+    from conftest import REPO
+
+    ignored = sh(
+        [
+            "git",
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "tests/fixtures",
+        ],
+        REPO,
+        dict(os.environ),
+    ).stdout
+    assert ignored == b"", ignored.decode()
+    assert shutil.which("git")
+
+
+TEXT_VARIANTS = {
+    "nested-blocks": (
+        b"// NOLINTBEGIN(readability-magic-numbers): outer\n"
+        b"int n1() { return 11; }\n"
+        b"// NOLINTBEGIN(modernize-use-nullptr): inner\n"
+        b"int* n2() { return 0; }\n"
+        b"// NOLINTEND(modernize-use-nullptr)\n"
+        b"int n3() { return 33; }\n"
+        b"// NOLINTEND(readability-magic-numbers)\n"
+    ),
+    "crlf": b"// NOLINTBEGIN(readability-magic-numbers): crlf\r\nint r1() { return 21; }\r\n// NOLINTEND(readability-magic-numbers)\r\nint* r2() { return 0; }  // NOLINT(modernize-use-nullptr): crlf line\r\n",
+    "lone-cr": b"// NOLINTBEGIN(readability-magic-numbers): a lone CR inside a line\nint l1() { return 41; } /* a\rb */\n// NOLINTEND(readability-magic-numbers)\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(TEXT_VARIANTS))
+def test_text_variant(project, name):
+    p = project("tidy/basic")
+    p.write({"source/c.cpp": TEXT_VARIANTS[name]})
+    p.configure()
+    assert_same_update(p)
+
+
+MALFORMED = (
+    "int a1() { return 1; }  // NOLINT(readability-magic-numbers) NOLINT(x-y): twice\n"
+    "int a2() { return 2; }  // NOLINT: no checks\n"
+    "int a3() { return 3; }  /// NOLINT(readability-magic-numbers): three slashes\n"
+    "// NOLINT(readability-magic-numbers): no code before\n"
+    "int a4(); // NOLINTNEXTLINE(readability-magic-numbers): not alone\n"
+    "// NOLINTEND(readability-magic-numbers)\n"
+    "// NOLINTBEGIN(readability-magic-numbers): opened\n"
+    "// NOLINTEND(modernize-use-nullptr)\n"
+    "// NOLINTEND(readability-magic-numbers): with a reason\n"
+    "int a5() { return 5; }  // NOLINT(readability-magic-numbers)\n"
+    "int a6() { return 6; }  // NOLINT(readability-magic-numbers): 1 starts with a digit\n"
+    "/* open */ // NOLINT(readability-magic-numbers): only comments before\n"
+    "// NOLINTBEGIN(modernize-use-nullptr): never closed\n"
+)
+
+
+def test_malformed_directives(project):
+    p = project("tidy/basic")
+    p.write({"source/c.cpp": MALFORMED})
+    p.configure()
+    o, q = update_both(p)
+    assert o.returncode != 0 and b"malformed NOLINT directives" in o.stderr, (
+        o.stderr.decode()
+    )
+    assert q.returncode != 0
+
+    # The pointer to the accepted forms names each script's own document.
+    def entries(stderr):
+        return [x for x in diagnostics(stderr) if not x.startswith(b"  see ")]
+
+    assert entries(q.stderr) == entries(o.stderr)
+    assert len(entries(o.stderr)) >= 12

@@ -1,0 +1,18 @@
+[iwyu]
+configure = [
+  ["cmake", "-E", "rm", "-rf", "build-iwyu/include"],
+  ["cmake", "--fresh", "--preset", "brew", "-B", "build-iwyu", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"],
+]
+build-dir = "build-iwyu"
+headers = ["include/tcapi"]
+sources = ["source"]
+untracked = ["include", "external/Cytnx/include"]
+submodules = ["external/Cytnx"]
+mapping-files = ["iwyu.imp"]
+iwyu-args = ["--no_fwd_decls"]
+version = "0.27"
+
+[[iwyu.map-headers]]
+dir = "external/Cytnx/include"
+suffix = ".hpp"
+to = "<cytnx.hpp>"

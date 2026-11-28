@@ -1,0 +1,1 @@
+[{"include": ["\"dep/private.hpp\"", "private", "<dep/public.hpp>", "public"]}]

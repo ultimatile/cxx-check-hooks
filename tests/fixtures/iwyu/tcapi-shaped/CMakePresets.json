@@ -1,0 +1,6 @@
+{
+  "version": 5,
+  "configurePresets": [
+    {"name": "brew", "generator": "Ninja", "binaryDir": "build"}
+  ]
+}

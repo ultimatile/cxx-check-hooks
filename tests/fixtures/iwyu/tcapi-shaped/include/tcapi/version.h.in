@@ -1,0 +1,2 @@
+#pragma once
+#define TCAPI_VERSION "@PROJECT_VERSION@"
