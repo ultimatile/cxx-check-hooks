@@ -127,6 +127,7 @@ The baseline belongs to the clang-tidy version and the build configuration it re
 
 ```bash
 git worktree add ../base <base commit>
+git -C ../base submodule update --init --recursive
 # Configure ../base and your tree the same way, with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON.
 cxx-check-tidy-baseline --update --baseline <file> --root ../base <build directory of ../base>
 cxx-check-tidy-baseline --check --baseline <file> <build directory of your tree>

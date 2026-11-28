@@ -167,9 +167,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # The --config, --root and BUILD_DIR given, repeated in the commands a
     # message suggests.
-    rerun = ""
-    if a.config is not None:
-        rerun += f" --config {shlex.quote(a.config)}"
+    rerun = _config_arg(a.config)
     if a.root is not None:
         rerun += f" --root {shlex.quote(a.root)}"
     if a.build is not None:
@@ -291,14 +289,18 @@ def main(argv: list[str] | None = None) -> int:
         if runner is not None:
             break
     if runner is None:
-        # When the wheel's own clang-tidy is the one run, running again with
-        # the same wheel would find no runner either.
+        # Running with the pinned wheel helps only when the wheel ships a
+        # runner.
+        wheel_runs = wheel is not None and any(
+            find_executable(os.path.join(os.path.dirname(wheel[1]), name))
+            for name in ("run-clang-tidy", "run-clang-tidy.py")
+        )
         details = (
             [
                 f"the installed clang-tidy wheel, {pin}, ships no run-clang-tidy.py",
                 "put a run-clang-tidy on PATH",
             ]
-            if wheel is not None and tidy_path == str(wheel[1])
+            if wheel is not None and not wheel_runs
             else missing_hint
         )
         die(f"run-clang-tidy not found next to {tidy_path} or on PATH", *details)
@@ -344,15 +346,21 @@ def main(argv: list[str] | None = None) -> int:
     )
 
 
+def _config_arg(config: str | None) -> str:
+    """The run's --config, as the commands a message suggests repeat it."""
+    return f" --config {shlex.quote(config)}" if config is not None else ""
+
+
 def _fallback_hint(config: str | None) -> None:
     """The steps of the comparison in another environment, carrying the
     run's --config."""
-    cfg = f" --config {shlex.quote(config)}" if config is not None else ""
+    cfg = _config_arg(config)
     print(
         f"""To compare in this environment, measure the change's base commit here too
 (GCC or Clang builds only, with the run-clang-tidy of LLVM 21 or 23, whose output
 this script reads):
   git worktree add <dir> <base commit>
+  git -C <dir> submodule update --init --recursive
   configure <dir> and this tree the same way, with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
   put the clang-tidy to use first on PATH, or set CLANG_TIDY to it
   {SELF} --update{cfg} --baseline <file> --root <dir> <dir's build directory>
@@ -485,9 +493,10 @@ def _analyze(
                     "write it with --update; see the hint below",
                     *update_hint,
                 )
+            cfg = _config_arg(a.config)
             die(
                 f"baseline {baseline} not found",
-                f"write it from the base commit with: {SELF} --update --baseline {shlex.quote(baseline)} --root <base worktree> <its build directory>",
+                f"write it from the base commit with: {SELF} --update{cfg} --baseline {shlex.quote(baseline)} --root <base worktree> <its build directory>",
             )
         base_version = ""
         for line in tt.lines_of(Path(baseline).read_bytes()):

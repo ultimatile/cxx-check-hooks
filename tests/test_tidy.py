@@ -92,12 +92,15 @@ def test_count_and_other_baseline_read_no_pin(built, monkeypatch, capsys):
     assert code == 0, err
 
 
+def version_printer(path, version="21.1.6"):
+    """A clang-tidy at path that only prints its version line."""
+    return write_script(path, f"#!/bin/sh\necho '  LLVM version {version}'\n")
+
+
 def fake_clang_tidy(p, version="21.1.6"):
     d = p.tmp / "other-llvm"
     write_script(d / "run-clang-tidy", "#!/bin/sh\nexit 1\n")
-    return write_script(
-        d / "clang-tidy", f"#!/bin/sh\necho '  LLVM version {version}'\n"
-    )
+    return version_printer(d / "clang-tidy", version)
 
 
 def test_clang_tidy_env_must_print_the_pin(built):
@@ -130,7 +133,7 @@ def test_binary_from_the_file_list(monkeypatch, tmp_path):
 
 def test_runner_message_for_a_wheel_without_one(built, monkeypatch, capsys, tmp_path):
     lone = tmp_path / "data" / "bin"
-    write_script(lone / "clang-tidy", "#!/bin/sh\necho '  LLVM version 21.1.6'\n")
+    version_printer(lone / "clang-tidy")
     monkeypatch.setattr(tidy, "_wheel", lambda: ("21.1.6", lone / "clang-tidy"))
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     code, err = in_process(built, monkeypatch, capsys, "--check")
@@ -138,11 +141,16 @@ def test_runner_message_for_a_wheel_without_one(built, monkeypatch, capsys, tmp_
     assert "the installed clang-tidy wheel, 21.1.6, ships no run-clang-tidy.py" in err
     # Running again with the same wheel would not help.
     assert "put a run-clang-tidy on PATH" in err and "--with clang-tidy==" not in err
-    # With CLANG_TIDY naming another clang-tidy, the wheel's directory is not
-    # searched, and running with the wheel's own may help.
-    other = write_script(
-        tmp_path / "other" / "clang-tidy", "#!/bin/sh\necho '  LLVM version 21.1.6'\n"
+    # With CLANG_TIDY naming another clang-tidy, the same holds while the
+    # wheel ships no runner either.
+    other = version_printer(tmp_path / "other" / "clang-tidy")
+    code, err = in_process(
+        built, monkeypatch, capsys, "--check", env={"CLANG_TIDY": str(other)}
     )
+    assert code == 1 and "run-clang-tidy not found" in err
+    assert "ships no run-clang-tidy.py" in err and "--with clang-tidy==" not in err
+    # When the wheel ships one, running with the pinned clang-tidy helps.
+    write_script(lone / "run-clang-tidy.py", "#!/bin/sh\nexit 1\n")
     code, err = in_process(
         built, monkeypatch, capsys, "--check", env={"CLANG_TIDY": str(other)}
     )
@@ -315,12 +323,18 @@ def test_fallback_advice(built):
         and "cxx-check-tidy-baseline --update --baseline <file>" in err
     )
     assert "intel" not in err and "CONTRIBUTING" not in err
-    # The steps carry the run's --config.
+    assert "git -C <dir> submodule update --init --recursive" in err
+    # The steps carry the run's --config, as does the advice for a baseline
+    # not written yet.
     cfg = p.root / ".cxx-check-hooks.toml"
     (p.root / "alt.toml").write_text(cfg.read_text())
     err = p.port_tidy("--check", "--config", "alt.toml", "--baseline", o).stderr
     assert b"--update --config alt.toml --baseline <file>" in err
     assert b"--check --config alt.toml --baseline <file>" in err
+    err = p.port_tidy(
+        "--check", "--config", "alt.toml", "--baseline", p.tmp / "no.txt"
+    ).stderr
+    assert b"--update --config alt.toml --baseline " in err
 
 
 def test_help():
