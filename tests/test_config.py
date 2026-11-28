@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 import pytest
-from conftest import REPO
+from conftest import REPO, stops
 
 from cxx_check_hooks import config as c
 
@@ -24,13 +24,6 @@ sources = ["source"]
 def write(tmp_path, text):
     (tmp_path / c.CONFIG_NAME).write_text(text)
     return tmp_path
-
-
-def fails(capsys, fn, *args) -> str:
-    with pytest.raises(SystemExit) as e:
-        fn(*args)
-    assert e.value.code == 1
-    return capsys.readouterr().err
 
 
 def test_minimal(tmp_path):
@@ -63,9 +56,21 @@ def test_readme_example_loads(tmp_path):
     for block in blocks:
         root = write(tmp_path, block)
         if "[iwyu]" in block:
-            c.load_iwyu(root)
+            i = c.load_iwyu(root)
+            assert i.build_dir == "build-iwyu" and i.headers == ("include/mylib",)
+            assert len(i.configure) == 2 and i.iwyu_args == ("--no_fwd_decls",)
+            assert i.map_headers == (
+                c.MapHeaders("external/dep/include", ".hpp", "<dep.hpp>"),
+            )
         if "[clang-tidy]" in block:
-            c.load_tidy(root)
+            t = c.load_tidy(root)
+            assert (t.build_dir, t.sources, t.read, t.template_dirs) == (
+                "build-tidy",
+                ("source",),
+                ("include",),
+                ("include",),
+            )
+            assert t.configure_hint == "cmake --preset dev-tidy"
 
 
 @pytest.mark.parametrize(
@@ -98,21 +103,29 @@ def test_readme_example_loads(tmp_path):
         ),
         (MINIMAL + '\n[[iwyu.map-headers]]\ndir = "x"\nsuffix = ".h"\n', "needs `to`"),
         ("[iwyu\n", "is not valid TOML"),
+        ("iwyu = 1\n", "`iwyu` must be a table"),
+        (
+            MINIMAL.replace(
+                'sources = ["source"]\n\n[clang-tidy]',
+                'sources = ["source"]\nmap-headers = 1\n\n[clang-tidy]',
+            ),
+            "must be an array of tables",
+        ),
     ],
 )
 def test_errors_name_the_key(tmp_path, capsys, text, says):
     root = write(tmp_path, text)
-    err = fails(capsys, c.load_iwyu, root)
+    err = stops(capsys, c.load_iwyu, root)
     assert says in err, err
 
 
 def test_missing_file(tmp_path, capsys):
-    err = fails(capsys, c.load_tidy, tmp_path)
+    err = stops(capsys, c.load_tidy, tmp_path)
     assert f"{tmp_path / c.CONFIG_NAME} not found" in err and "--config" in err
-    err = fails(capsys, c.load_tidy, tmp_path, str(tmp_path / "other.toml"))
+    err = stops(capsys, c.load_tidy, tmp_path, str(tmp_path / "other.toml"))
     assert "other.toml not found" in err
 
 
 def test_missing_table(tmp_path, capsys):
     root = write(tmp_path, "[clang-tidy]\nsources = []\n")
-    assert "has no [iwyu] table" in fails(capsys, c.load_iwyu, root)
+    assert "has no [iwyu] table" in stops(capsys, c.load_iwyu, root)

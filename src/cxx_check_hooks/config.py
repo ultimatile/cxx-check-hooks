@@ -2,8 +2,9 @@
 
 A key the schema does not define, or a value of another type, stops the
 hook with a message naming it. Paths are relative to the tree they apply to:
-the project root for [iwyu], and for [clang-tidy] the analyzed tree, which
-`--root DIR` can make another one.
+the project root for [iwyu], and for [clang-tidy] the analyzed tree, but for
+`baseline`, which is relative to the project; the analyzed tree is the
+project unless `--root DIR` names another one.
 """
 
 from __future__ import annotations
@@ -56,7 +57,7 @@ class TidyConfig:
     read: tuple[str, ...] = ()
     template_dirs: tuple[str, ...] = ()
     baseline: str = ".clang-tidy-baseline"
-    # Set by load_config: where the file was read from, for messages.
+    # Set by load_tidy: where the file was read from, for messages.
     path: str = field(default="", compare=False)
 
 
@@ -241,8 +242,8 @@ def _must_exist(root: Path, key: str, entry: str) -> None:
         die(f"`{key}` entry {entry} does not exist under {root}")
 
 
-def _must_select_tracked(root: Path, key: str, entry: str) -> list[str]:
-    """The index entries under entry, `<mode> <path>` pairs, which must not
+def _must_select_tracked(root: Path, key: str, entry: str) -> list[tuple[str, str]]:
+    """The index entries under entry, as (mode, path) pairs, which must not
     be empty."""
     found = []
     for line in git_paths(root, "ls-files", "-s", "--", entry):
@@ -254,7 +255,9 @@ def _must_select_tracked(root: Path, key: str, entry: str) -> list[str]:
 
 
 def check_iwyu_paths(config: IwyuConfig, root: Path) -> None:
-    """Every path the [iwyu] table names must exist; `headers` and
+    """Every path the `headers`, `sources`, `untracked`, `submodules`,
+    `mapping-files` and `map-headers` entries of the [iwyu] table name must
+    exist (`build-dir` is the configure's to make); `headers` and
     `submodules` entries must select tracked files, a `submodules` entry
     being a submodule and a `headers` entry holding none. An empty array is
     no error."""

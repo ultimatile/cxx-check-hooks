@@ -3,21 +3,25 @@
 # Copyright 2025 ultimatile. Licensed under the Apache License, Version 2.0.
 # Changes from upstream: Python functions over bytes in place of awk programs,
 # each reproducing the awk's output for the same input as macOS's awk gives
-# it, a line ending at its first NUL byte included; messages name the README
-# instead of CONTRIBUTING.md.
-"""Text processing of the clang-tidy baseline check, as pure functions.
+# it, a line ending at its first NUL byte included.
+"""Text processing of the clang-tidy baseline check, with no I/O.
 
-Every function takes and returns bytes, so that the text of a source file
-reaches the baseline unchanged, whatever its encoding.
+The functions work on bytes, so that the text of a source file reaches the
+baseline unchanged, whatever its encoding.
 """
 
 from __future__ import annotations
 
+import os
 import re
+from collections import Counter
 from collections.abc import Iterable, Sequence
 
-# Characters before and after a directory that replace_dir takes as ending it:
-# the start or end of the text, or one of = : ; , " '.
+from .common import is_editor_file
+
+# Characters that replace_dir takes as bounding a directory: before it, the
+# start of the text or one of = : ; , " '; after it, the end of the text, a /
+# or one of those.
 _BEFORE = b"=:;,\"'"
 _AFTER = b"/=:;,\"'"
 
@@ -100,17 +104,9 @@ def is_progress(s: bytes) -> bool:
 
 
 def is_editor_name(name: bytes) -> bool:
-    """Whether the last path component of name is an editor or Finder file:
-    *~, *.swp, *.swo, #*#, .#* or .DS_Store."""
-    b = name.rsplit(b"/", 1)[-1]
-    return (
-        b.endswith((b"~", b".swp", b".swo"))
-        or len(b) >= 2
-        and b.startswith(b"#")
-        and b.endswith(b"#")
-        or b.startswith(b".#")
-        or b == b".DS_Store"
-    )
+    """Whether the last path component of name is an editor or Finder file,
+    by the patterns common.EDITOR_AND_FINDER_FILES lists."""
+    return is_editor_file(os.fsdecode(name))
 
 
 def drop_editor_files(lines: Iterable[bytes], status: bool = False) -> list[bytes]:
@@ -135,9 +131,7 @@ def drop_editor_files(lines: Iterable[bytes], status: bool = False) -> list[byte
 
 def count_keys(lines: Iterable[bytes]) -> list[bytes]:
     """`<count>\\t<line>` for each distinct line, in byte order."""
-    counts: dict[bytes, int] = {}
-    for line in lines:
-        counts[line] = counts.get(line, 0) + 1
+    counts = Counter(lines)
     return [str(counts[k]).encode() + b"\t" + k for k in sorted(counts)]
 
 
@@ -168,8 +162,10 @@ def database_entries(data: bytes) -> list[tuple[bytes, bytes, bytes]]:
 
 
 def shell_words(s: bytes) -> list[bytes]:
-    """The shell command line s split into words, as sh would: quotes group,
-    and a backslash escapes the next character outside single quotes."""
+    """The shell command line s split into words as the original's awk
+    splits it: quotes group, and a backslash takes the next character
+    literally outside single quotes, inside double quotes too, whatever that
+    character is, where sh would keep the backslash before most."""
     words = []
     cur = b""
     q = b""
@@ -224,8 +220,8 @@ _DEFINE = re.compile(rb"^-[DU].")
 
 def config_line(file: bytes, command: bytes, build: bytes, root: bytes) -> bytes:
     """The baseline's `config\\t<source>\\t<options>` line for one entry: the
-    -D, -U, -std, -include, -include-pch and -imacros options, -Xclang forms
-    included, in their order."""
+    -D, -U, -std, -include, -include-pch and -imacros options, the -Xclang
+    forms of -include and -include-pch included, in their order."""
     t = shell_words(command)
     n = len(t)
     opts = b""
@@ -565,7 +561,8 @@ _SAFE = re.compile(rb"[^A-Za-z0-9_@%+=:,./-]")
 
 
 def shell_quote(s: bytes) -> bytes:
-    """s as Python's shlex.quote writes it."""
+    """s as Python's shlex.quote writes it, but for the empty string, which
+    stays empty as the original's awk leaves it."""
     if not _SAFE.search(s):
         return s
     return b"'" + s.replace(b"'", b"'\"'\"'") + b"'"

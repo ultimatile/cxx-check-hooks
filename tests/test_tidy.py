@@ -9,17 +9,20 @@ import sys
 from pathlib import Path
 
 import pytest
-from conftest import BIN, git_init, need, sh, skip_unless_required, wheel_version
+from conftest import (
+    BIN,
+    git_init,
+    need,
+    sh,
+    skip_unless_required,
+    stops,
+    wheel_version,
+    write_script,
+)
 
 from cxx_check_hooks import tidy
 
-
-@pytest.fixture
-def built(project):
-    need("cmake", "ninja", "clang-tidy-wheel")
-    p = project("tidy/basic")
-    p.configure()
-    return p
+WITH_BIN = f"{BIN}{os.pathsep}{os.environ['PATH']}"
 
 
 def in_process(p, monkeypatch, capsys, *args, env=None):
@@ -75,7 +78,7 @@ def test_count_and_other_baseline_read_no_pin(built, monkeypatch, capsys):
         raise AssertionError("the pin was read")
 
     monkeypatch.setattr(tidy, "_wheel", no_pin)
-    monkeypatch.setenv("PATH", f"{BIN}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("PATH", WITH_BIN)
     code, err = in_process(built, monkeypatch, capsys)
     assert code == 0, err
     code, err = in_process(
@@ -91,12 +94,10 @@ def test_count_and_other_baseline_read_no_pin(built, monkeypatch, capsys):
 
 def fake_clang_tidy(p, version="21.1.6"):
     d = p.tmp / "other-llvm"
-    d.mkdir(exist_ok=True)
-    (d / "clang-tidy").write_text(f"#!/bin/sh\necho '  LLVM version {version}'\n")
-    (d / "run-clang-tidy").write_text("#!/bin/sh\nexit 1\n")
-    for f in d.iterdir():
-        f.chmod(0o755)
-    return d / "clang-tidy"
+    write_script(d / "run-clang-tidy", "#!/bin/sh\nexit 1\n")
+    return write_script(
+        d / "clang-tidy", f"#!/bin/sh\necho '  LLVM version {version}'\n"
+    )
 
 
 def test_clang_tidy_env_must_print_the_pin(built):
@@ -129,9 +130,7 @@ def test_binary_from_the_file_list(monkeypatch, tmp_path):
 
 def test_runner_message_for_a_wheel_without_one(built, monkeypatch, capsys, tmp_path):
     lone = tmp_path / "data" / "bin"
-    lone.mkdir(parents=True)
-    (lone / "clang-tidy").write_text("#!/bin/sh\necho '  LLVM version 21.1.6'\n")
-    (lone / "clang-tidy").chmod(0o755)
+    write_script(lone / "clang-tidy", "#!/bin/sh\necho '  LLVM version 21.1.6'\n")
     monkeypatch.setattr(tidy, "_wheel", lambda: ("21.1.6", lone / "clang-tidy"))
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     code, err = in_process(built, monkeypatch, capsys, "--check")
@@ -164,7 +163,7 @@ def test_pre_push_without_to_ref(built, monkeypatch, capsys):
         env={
             "PRE_COMMIT": "1",
             "PRE_COMMIT_REMOTE_NAME": "origin",
-            "PATH": f"{BIN}{os.pathsep}{os.environ['PATH']}",
+            "PATH": WITH_BIN,
         },
     )
     assert code == 1 and "pre-commit did not say which commit is pushed" in err
@@ -185,7 +184,7 @@ def test_pre_push_with_another_ref(built, monkeypatch, capsys):
             "PRE_COMMIT": "1",
             "PRE_COMMIT_REMOTE_NAME": "origin",
             "PRE_COMMIT_TO_REF": "HEAD~1",
-            "PATH": f"{BIN}{os.pathsep}{os.environ['PATH']}",
+            "PATH": WITH_BIN,
         },
     )
     assert code == 1 and "is not HEAD" in err
@@ -203,7 +202,7 @@ def test_clean_tree_check(built, monkeypatch, capsys):
         capsys,
         "--baseline",
         str(p.tmp / "x.txt"),
-        env={"PRE_COMMIT": "1", "PATH": f"{BIN}{os.pathsep}{os.environ['PATH']}"},
+        env={"PRE_COMMIT": "1", "PATH": WITH_BIN},
     )
     assert code == 1 and "the working tree differs from HEAD" in err
     assert "!! include/fixture/ignored.log" in err and "x.swp" not in err
@@ -227,7 +226,7 @@ def test_missing_directories(built, monkeypatch, capsys, tmp_path):
     (other / ".cxx-check-hooks.toml").write_text(
         '[clang-tidy]\nbuild-dir = "build"\nsources = ["source", "lib"]\nread = ["include", "inc"]\n'
     )
-    monkeypatch.setenv("PATH", f"{BIN}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("PATH", WITH_BIN)
     monkeypatch.chdir(other)
     try:
         code = tidy.main(
@@ -247,15 +246,13 @@ def test_missing_directories(built, monkeypatch, capsys, tmp_path):
 def test_failing_clang_tidy_names_include_variables(built, tmp_path):
     p = built
     d = tmp_path / "wrapped"
-    d.mkdir()
-    (d / "clang-tidy").write_text(
-        "#!/bin/sh\nexport CPLUS_INCLUDE_PATH=/nowhere\necho '  LLVM version 23.1.4'\n"
+    write_script(
+        d / "clang-tidy",
+        "#!/bin/sh\nexport CPLUS_INCLUDE_PATH=/nowhere\necho '  LLVM version 23.1.4'\n",
     )
-    (d / "run-clang-tidy").write_text(
-        "#!/bin/sh\necho 'x.cpp:1:1: error: boom'\nexit 1\n"
+    write_script(
+        d / "run-clang-tidy", "#!/bin/sh\necho 'x.cpp:1:1: error: boom'\nexit 1\n"
     )
-    for f in d.iterdir():
-        f.chmod(0o755)
     env = dict(p.env)
     env["CLANG_TIDY"] = str(d / "clang-tidy")
     env["CPATH"] = "/also/nowhere"
@@ -323,6 +320,69 @@ def test_help():
     ],
 )
 def test_argument_errors(capsys, args, says):
-    with pytest.raises(SystemExit):
-        tidy.parse_args(args)
-    assert says in capsys.readouterr().err
+    assert says in stops(capsys, tidy.parse_args, args)
+
+
+def test_configure_hint(built, monkeypatch, capsys):
+    (built.root / ".cxx-check-hooks.toml").write_text(
+        '[clang-tidy]\nbuild-dir = "nowhere"\nconfigure-hint = "cmake --preset my-tidy"\n'
+        'sources = ["source"]\nread = ["include"]\n'
+    )
+    code, err = in_process(built, monkeypatch, capsys)
+    assert code == 1 and "configure it, as with: cmake --preset my-tidy" in err
+
+
+@pytest.mark.parametrize(
+    "suffixes, counted", [('[".cpp"]', False), ('[".cpp", ".cc"]', True)]
+)
+def test_source_suffixes(project, suffixes, counted):
+    need("cmake", "ninja", "clang-tidy-wheel")
+    p = project("tidy/basic")
+    p.write(
+        {
+            "source/c.cc": "int* c() { return 0; }\n",
+            "extra.cmake": "target_sources(fixture PRIVATE source/c.cc)\n",
+            ".cxx-check-hooks.toml": (
+                '[clang-tidy]\nbuild-dir = "build"\nsources = ["source"]\n'
+                f'source-suffixes = {suffixes}\nread = ["include"]\ntemplate-dirs = ["include"]\n'
+            ),
+        }
+    )
+    p.configure()
+    r = p.port_tidy("--update", "--baseline", p.tmp / "x.txt")
+    assert r.returncode == 0, r.stderr.decode()
+    assert (b"config\tsource/c.cc\t" in (p.tmp / "x.txt").read_bytes()) == counted
+
+
+def test_clean_tree_check_sees_through_a_directory_link(built, monkeypatch, capsys):
+    # The link's target lies outside the repository, so git status lists
+    # nothing; only the port's own check of what the scans read sees it.
+    p = built
+    outside = p.tmp / "outside"
+    outside.mkdir()
+    (outside / "u.hpp").write_text("#pragma once\n")
+    os.symlink(outside, p.root / "include/fixture/link")
+    (p.root / ".gitignore").write_text("build/\n")
+    git_init(p.root, p.env)
+    code, err = in_process(
+        p,
+        monkeypatch,
+        capsys,
+        "--baseline",
+        str(p.tmp / "x.txt"),
+        env={"PRE_COMMIT": "1", "PATH": WITH_BIN},
+    )
+    assert code == 1 and "the working tree differs from HEAD" in err
+    assert "?? include/fixture/link/u.hpp" in err
+
+
+def test_check_differs_with_the_configured_baseline(built):
+    p = built
+    assert p.port_tidy("--update").returncode == 0
+    p.write({"source/c.cpp": "int* c() { return 0; }\n"})
+    r = p.port_tidy("--check")
+    err = r.stderr.decode()
+    assert r.returncode == 1 and "clang-tidy results differ from" in err
+    assert "+1\twarning\tsource/c.cpp\tmodernize-use-nullptr" in err
+    assert "If the change is intended, rewrite the baseline and commit it;" in err
+    assert "cxx-check-tidy-baseline --update" in err

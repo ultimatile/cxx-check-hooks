@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 
 import pytest
-from conftest import base_env, git_init, sh, write_files
+from conftest import base_env, git_init, sh, stops, write_files
 
 from cxx_check_hooks import config as c
 
@@ -87,17 +87,15 @@ def test_empty_arrays_pass(repo):
     ],
 )
 def test_errors(repo, capsys, kw, says):
-    with pytest.raises(SystemExit):
-        c.check_iwyu_paths(iwyu(**kw), repo)
-    assert says in capsys.readouterr().err
+    assert says in stops(capsys, c.check_iwyu_paths, iwyu(**kw), repo)
 
 
 def test_headers_with_no_tracked_file(repo, capsys):
     (repo / "include/untracked_only").mkdir()
     (repo / "include/untracked_only/x.h").write_text("")
-    with pytest.raises(SystemExit):
-        c.check_iwyu_paths(iwyu(headers=("include/untracked_only",)), repo)
-    assert "holds no file git tracks" in capsys.readouterr().err
+    assert "holds no file git tracks" in stops(
+        capsys, c.check_iwyu_paths, iwyu(headers=("include/untracked_only",)), repo
+    )
 
 
 def test_tidy_dirs(tmp_path, capsys):
@@ -110,6 +108,6 @@ def test_tidy_dirs(tmp_path, capsys):
         "read": (),
         "template-dirs": (),
     }
-    with pytest.raises(SystemExit):
-        c.tidy_dirs(cfg, tmp_path, is_project=True)
-    assert "`sources` entry lib is not a directory" in capsys.readouterr().err
+    assert "`sources` entry lib is not a directory" in stops(
+        capsys, c.tidy_dirs, cfg, tmp_path, is_project=True
+    )

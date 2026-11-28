@@ -9,8 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-from conftest import ORACLE
+from conftest import ORACLE, stops, write_script
 
 from cxx_check_hooks import system_includes as si
 
@@ -31,14 +30,12 @@ def fake_compiler(tmp: Path) -> Path:
     named = tmp / "named"
     builtin.mkdir()
     named.mkdir()
-    cc = tmp / "cc"
-    cc.write_text(
+    return write_script(
+        tmp / "cc",
         "#!/bin/sh\n"
         f'case "$1" in -print-file-name=include) echo {builtin}; exit 0;; esac\n'
-        f"cat <<'EOF'\n{SEARCH.format(named=named, builtin=builtin)}EOF\n"
+        f"cat <<'EOF'\n{SEARCH.format(named=named, builtin=builtin)}EOF\n",
     )
-    cc.chmod(0o755)
-    return cc
 
 
 def database(tmp: Path, entries) -> Path:
@@ -85,16 +82,16 @@ def test_two_option_sets_stop(tmp_path, capsys):
             entry(tmp_path, "lib/b.cpp", "c++ -DB -c lib/b.cpp"),
         ],
     )
-    with pytest.raises(SystemExit):
-        si.compile_options(db, tmp_path, ["source", "lib"], [".cpp"])
-    assert "compile with different options" in capsys.readouterr().err
+    assert "compile with different options" in stops(
+        capsys, si.compile_options, db, tmp_path, ["source", "lib"], [".cpp"]
+    )
 
 
 def test_no_selected_source_stops(tmp_path, capsys):
     db = database(tmp_path, [entry(tmp_path, "source/k.cu", "nvcc -c source/k.cu")])
-    with pytest.raises(SystemExit):
-        si.compile_options(db, tmp_path, ["source"], [".cpp", ".cc"])
-    assert "lists no source under" in capsys.readouterr().err
+    assert "lists no source under" in stops(
+        capsys, si.compile_options, db, tmp_path, ["source"], [".cpp", ".cc"]
+    )
 
 
 def test_named_dirs_and_without_isystem():

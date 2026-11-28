@@ -7,7 +7,7 @@
 # come from .cxx-check-hooks.toml; the compile database is checked for a
 # rewrite instead of being removed first, and generated headers are removed,
 # where a project needs it, by its own configure commands; a version mismatch
-# is reported on every run.
+# is reported on every run that checks headers.
 """Check a project's headers with include-what-you-use (IWYU).
 
 Usage: cxx-check-iwyu [--config FILE]

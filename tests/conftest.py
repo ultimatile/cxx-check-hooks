@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from cxx_check_hooks import DEFAULT_CLANG_TIDY_PIN
+
 REPO = Path(__file__).resolve().parents[1]
 FIXTURES = REPO / "tests" / "fixtures"
 ORACLE = REPO / "tests" / "oracle"
@@ -35,8 +37,9 @@ def skip_unless_required(reason: str) -> None:
 
 
 def need(*tools: str) -> None:
-    """Skips the test unless every tool is on PATH; `clang-tidy-wheel` stands
-    for the clang-tidy distribution in this environment."""
+    """Skips the test, as skip_unless_required does, unless every tool is on
+    PATH; `clang-tidy-wheel` stands for the clang-tidy distribution in this
+    environment."""
     for tool in tools:
         if tool == "clang-tidy-wheel":
             if wheel_version() is None:
@@ -65,6 +68,15 @@ def stage_tidy_count(src: Path, dst: Path) -> None:
         )
     dst.write_text(text.replace(old, new))
     dst.chmod(0o755)
+
+
+def stops(capsys, fn, *args, **kwargs) -> str:
+    """Calls fn, requires it to stop with exit status 1, and returns what it
+    wrote to stderr."""
+    with pytest.raises(SystemExit) as e:
+        fn(*args, **kwargs)
+    assert e.value.code == 1
+    return capsys.readouterr().err
 
 
 def base_env(tmp: Path) -> dict:
@@ -97,6 +109,14 @@ def sh(args, cwd: Path, env: dict, check: bool = True) -> subprocess.CompletedPr
             f"{result.stderr.decode(errors='replace')}"
         )
     return result
+
+
+def write_script(path: Path, text: str) -> Path:
+    """An executable script at path, as the tests' fake tools are."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o755)
+    return path
 
 
 def git_init(path: Path, env: dict) -> None:
@@ -137,7 +157,7 @@ class Project:
             # The oracle reads the pin from its repository's configuration.
             (self.oracle / ".pre-commit-config.yaml").write_text(
                 "repos:\n  - repo: local\n    hooks:\n      - id: clang-tidy-baseline\n"
-                f'        additional_dependencies: ["clang-tidy=={wheel_version() or "23.1.4"}"]\n'
+                f'        additional_dependencies: ["clang-tidy=={wheel_version() or DEFAULT_CLANG_TIDY_PIN}"]\n'
             )
 
     def write(self, files: dict) -> None:
@@ -164,29 +184,28 @@ class Project:
         )
         return src / build
 
+    def _run(self, command, args, env, cwd):
+        return sh([*command, *args], cwd or self.root, env or self.env, check=False)
+
     def oracle_tidy(self, *args, env: dict | None = None, cwd: Path | None = None):
-        return sh(
-            ["bash", self.oracle / "scripts" / "tidy-count.sh", *args],
-            cwd or self.root,
-            env or self.env,
-            check=False,
+        return self._run(
+            ["bash", self.oracle / "scripts" / "tidy-count.sh"], args, env, cwd
         )
 
     def port_tidy(self, *args, env: dict | None = None, cwd: Path | None = None):
-        return sh(
-            [sys.executable, "-m", "cxx_check_hooks.tidy", *args],
-            cwd or self.root,
-            env or self.env,
-            check=False,
-        )
+        return self._run([sys.executable, "-m", "cxx_check_hooks.tidy"], args, env, cwd)
 
     def port_iwyu(self, *args, env: dict | None = None, cwd: Path | None = None):
-        return sh(
-            [sys.executable, "-m", "cxx_check_hooks.iwyu", *args],
-            cwd or self.root,
-            env or self.env,
-            check=False,
-        )
+        return self._run([sys.executable, "-m", "cxx_check_hooks.iwyu"], args, env, cwd)
+
+
+@pytest.fixture
+def built(project):
+    """The tidy/basic fixture, configured."""
+    need("cmake", "ninja", "clang-tidy-wheel")
+    p = project("tidy/basic")
+    p.configure()
+    return p
 
 
 @pytest.fixture
@@ -200,9 +219,11 @@ def body(baseline: Path) -> bytes:
 
 
 def diagnostics(stderr: bytes) -> list:
-    """The error lines and the entries they list, sorted: the part of a
-    stop's message both scripts share. The recovery advice after it, which
-    the port rewrites, is left out."""
+    """The error lines and the indented lines under each, sorted. Advice the
+    scripts print unindented after a listing, such as the fallback
+    comparison's steps, is left out; advice a stop prints as an indented
+    detail line, such as which document to see, is kept, and a test whose
+    scripts word that line differently filters it itself."""
     keep = []
     listing = False
     for line in stderr.split(b"\n"):

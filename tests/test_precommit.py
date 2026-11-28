@@ -2,7 +2,7 @@
 a project whose layout differs from tcapi-backend-cytnx's.
 
 Slow: pre-commit builds each hook's environment and installs the clang-tidy
-wheel from PyPI. Run with `-m slow`; they are skipped otherwise.
+wheel from PyPI. Run with `-m slow`; they are deselected otherwise.
 """
 
 from __future__ import annotations

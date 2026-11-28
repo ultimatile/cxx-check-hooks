@@ -1,8 +1,10 @@
 """The port against the original tidy-count.sh, vendored in tests/oracle.
 
-Each case runs both on the same tree and build, in the fallback comparison
-(an explicit --baseline, --root and BUILD_DIR), and requires the baselines
-they write to be equal apart from the header line, or both to stop.
+Most cases run both on the same tree and build, in the fallback comparison
+(an explicit --baseline, --root and BUILD_DIR), and require the baselines
+they write to be equal apart from the header line, their --check verdicts
+and diagnostics to agree, or both to stop. The cases named port_alone run
+the port only, where it deliberately departs from the original.
 """
 
 from __future__ import annotations
@@ -12,7 +14,15 @@ import shutil
 import sys
 
 import pytest
-from conftest import body, diagnostics, git_init, need, sh, skip_unless_required
+from conftest import (
+    body,
+    diagnostics,
+    git_init,
+    need,
+    sh,
+    skip_unless_required,
+    write_script,
+)
 
 pytestmark = pytest.mark.usefixtures("tools")
 
@@ -66,9 +76,8 @@ def assert_both_stop(p, oracle_says: bytes, port_says: bytes, build=None):
     assert q.returncode != 0 and port_says in q.stderr, q.stderr.decode()
 
 
-def test_basic(project):
-    p = project("tidy/basic")
-    p.configure()
+def test_basic(built):
+    p = built
     out = assert_same_update(p)
     # The keys the fixture is built to reach.
     assert b"<build>/include/fixture/config.hpp\treadability-magic-numbers" in out
@@ -76,9 +85,8 @@ def test_basic(project):
     assert b"\tsource/a.cpp\t// NOLINTNEXTLINE(readability-magic-numbers)" in out
 
 
-def test_each_checks_the_others_baseline(project):
-    p = project("tidy/basic")
-    p.configure()
+def test_each_checks_the_others_baseline(built):
+    p = built
     assert_same_update(p)
     build = p.root / "build"
     q = p.port_tidy(
@@ -107,9 +115,8 @@ MUTATIONS = {
 
 
 @pytest.mark.parametrize("name", sorted(MUTATIONS))
-def test_check_after_mutation(project, name):
-    p = project("tidy/basic")
-    p.configure()
+def test_check_after_mutation(built, name):
+    p = built
     assert_same_update(p)
     p.write(MUTATIONS[name])
     o, q = check_both(p)
@@ -121,9 +128,8 @@ def test_check_after_mutation(project, name):
         assert q.returncode == 1
 
 
-def test_check_after_option_change(project):
-    p = project("tidy/basic")
-    p.configure()
+def test_check_after_option_change(built):
+    p = built
     assert_same_update(p)
     p.configure("-DCMAKE_CXX_FLAGS=-DEXTRA_FLAG=2")
     o, q = check_both(p)
@@ -318,9 +324,15 @@ def test_dotdot_across_symlink_stops(project):
     assert diagnostics(q.stderr) == diagnostics(o.stderr)
 
 
-def test_unfilled_template_stops(project):
+@pytest.mark.parametrize("in_git", [False, True])
+def test_unfilled_template_stops(project, in_git):
+    # In a git checkout the untracked-file check reads the templates first,
+    # and must leave the stop to the NOLINT scan, as the original does.
     p = project("tidy/basic")
     p.write({"include/fixture/nofill.h.in": "#pragma once\n"})
+    if in_git:
+        (p.root / ".gitignore").write_text("build/\n")
+        git_init(p.root, p.env)
     p.configure()
     assert_both_stop(p, b"has no filled-in header", b"has no filled-in header")
 
@@ -399,14 +411,11 @@ FAKE_RUNNER = "#!/bin/sh\ncat {raw}\nexit {status}\n"
 
 def fake(p, raw: str, status: int = 0, version: str = "23.1.4"):
     d = p.tmp / "fakebin"
-    d.mkdir(exist_ok=True)
     (p.tmp / "raw.txt").write_bytes(raw.replace("{root}", str(p.root)).encode())
-    (d / "clang-tidy").write_text(FAKE_TIDY.format(version=version))
-    (d / "run-clang-tidy").write_text(
-        FAKE_RUNNER.format(raw=p.tmp / "raw.txt", status=status)
+    write_script(d / "clang-tidy", FAKE_TIDY.format(version=version))
+    write_script(
+        d / "run-clang-tidy", FAKE_RUNNER.format(raw=p.tmp / "raw.txt", status=status)
     )
-    for f in d.iterdir():
-        f.chmod(0o755)
     env = dict(p.env)
     env["CLANG_TIDY"] = str(d / "clang-tidy")
     return env
@@ -484,9 +493,8 @@ STOP_CASES = {
 
 
 @pytest.mark.parametrize("name", sorted(STOP_CASES))
-def test_crafted_output_stops(project, name):
-    p = project("tidy/basic")
-    p.configure()
+def test_crafted_output_stops(built, name):
+    p = built
     raw, says = STOP_CASES[name]
     raw = raw.replace("{a}", f"{p.root}/source/a.cpp").replace(
         "{b}", f"{p.root}/source/b.cpp"
@@ -501,15 +509,14 @@ def test_crafted_output_stops(project, name):
     not os.environ.get("CXX_CHECK_HOOKS_TEST_CLANG_TIDY"),
     reason="CXX_CHECK_HOOKS_TEST_CLANG_TIDY names no other clang-tidy",
 )
-def test_other_clang_tidy(project):
+def test_other_clang_tidy(built):
     other = os.environ["CXX_CHECK_HOOKS_TEST_CLANG_TIDY"]
     here = os.path.dirname(other)
     assert any(
         os.access(os.path.join(here, r), os.X_OK)
         for r in ("run-clang-tidy", "run-clang-tidy.py")
     )
-    p = project("tidy/basic")
-    p.configure()
+    p = built
     env = dict(p.env)
     env["CLANG_TIDY"] = other
     out = assert_same_update(p, env=env)
@@ -551,7 +558,7 @@ def test_port_alone_counts_unbuilt_cc(project):
     )
 
 
-def test_fixture_is_tracked_by_git():
+def test_no_fixture_is_ignored():
     """No fixture file falls under the repository's .gitignore."""
     from conftest import REPO
 
@@ -627,3 +634,30 @@ def test_malformed_directives(project):
 
     assert entries(q.stderr) == entries(o.stderr)
     assert len(entries(o.stderr)) >= 12
+
+
+def test_preset_written_after_configure_stops(project):
+    p = project("tidy/basic")
+    build = p.configure()
+    stamp = build / "CMakeFiles" / "cmake.check_cache"
+    p.write({"CMakePresets.json": '{"version": 5, "configurePresets": []}\n'})
+    later = stamp.stat().st_mtime + 5
+    os.utime(p.root / "CMakePresets.json", (later, later))
+    assert_both_stop(p, b"was written after", b"was written after")
+
+
+def test_build_from_another_tree_stops(project, tmp_path):
+    p = project("tidy/basic")
+    other = project("tidy/basic", name="other")
+    build = other.configure()
+    o, q = update_both(p, build=build)
+    assert o.returncode != 0 and b"was configured from" in o.stderr, o.stderr.decode()
+    assert q.returncode != 0 and b"was configured from" in q.stderr, q.stderr.decode()
+
+
+def test_update_drops_a_quoted_editor_file(project):
+    p = project("tidy/basic")
+    git_init(p.root, p.env)
+    p.configure()
+    p.write({"include/fixture/ü.h~": "", "source/é.swp": ""})
+    assert_same_update(p)

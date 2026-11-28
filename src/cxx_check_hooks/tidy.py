@@ -1,15 +1,19 @@
 # Ported from tcapi-backend-cytnx, scripts/tidy-count.sh at
 # https://github.com/r-ccs-cms/tcapi-backend-cytnx/blob/ca92a33350e408ec4118183818de9fb49949f1e3/scripts/tidy-count.sh
 # Copyright 2025 ultimatile. Licensed under the Apache License, Version 2.0.
-# Changes from upstream: Python in place of Bash and awk, with the same checks
-# in the same order and the same baseline format apart from its header line;
-# the directories, the build directory, the baseline and the configure hint
-# come from .cxx-check-hooks.toml; the pin comes from the clang-tidy wheel
-# installed beside this package instead of .pre-commit-config.yaml, and for the
+# Changes from upstream: Python in place of Bash and awk, with the original's
+# checks in the same order and the same baseline format apart from its header
+# line; the directories, the build directory, the baseline and the configure
+# hint come from .cxx-check-hooks.toml; the port adds its own stops (a
+# configured directory missing, a clang-tidy wheel without its binary); the
+# pin comes from the clang-tidy wheel installed beside this package instead of
+# .pre-commit-config.yaml, and for the
 # configured baseline that wheel's binary runs unless CLANG_TIDY names one; the
 # compile database is checked for a rewrite instead of being removed first;
 # the untracked and clean-tree checks also cover files reached through a
-# directory symbolic link; messages name this package and its README.
+# directory symbolic link; a failed analysis also names the include-path
+# variables set and a clang-tidy wrapper script that sets them; messages name
+# this package and its README.
 """Count clang-tidy warnings on a project's sources in a form that is
 comparable from one run to the next, and compare them with a committed
 baseline.
@@ -20,7 +24,7 @@ Usage: cxx-check-tidy-baseline [--check | --update] [--baseline FILE]
   (no mode)  print the counts
   --update   write the baseline FILE from the current warnings, refusing, when
              DIR is a git checkout, while a file the analysis reads is not
-             tracked by git
+             tracked by git, the headers CMake fills in aside
   --check    compare the current warnings with the baseline FILE; exit
              nonzero on any difference
 
@@ -30,11 +34,11 @@ to analyze (default: the project), BUILD_DIR a CMake build directory
 configured from DIR (default: the table's build-dir under DIR), and FILE the
 baseline (default: the table's baseline in the project).
 
-clang-tidy is $CLANG_TIDY when it is set. Otherwise, for --check and --update
-with the configured baseline, it is the clang-tidy wheel installed beside
-this package, whose version is the pin: those two modes stop unless
-clang-tidy's version line is `LLVM version X.Y.Z`, X.Y.Z the pin's first
-three parts. Otherwise it is clang-tidy on PATH. run-clang-tidy is taken from
+With the configured baseline, --check and --update take the pin from the
+clang-tidy wheel installed beside this package, and stop unless the
+clang-tidy they run prints the version line `LLVM version X.Y.Z`, X.Y.Z the
+pin's first three parts. That clang-tidy is $CLANG_TIDY when it is set,
+else, in those two modes, the wheel's own, else clang-tidy on PATH. run-clang-tidy is taken from
 clang-tidy's own directory, as run-clang-tidy or run-clang-tidy.py, else from
 PATH. See the README for the baseline's format and the NOLINT forms.
 """
@@ -48,11 +52,20 @@ import shlex
 import stat
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 from . import DEFAULT_CLANG_TIDY_PIN
 from . import tidy_text as tt
-from .common import die, find_executable, git, project_root, refresh_database, run
+from .common import (
+    die,
+    find_executable,
+    git,
+    is_editor_file,
+    project_root,
+    refresh_database,
+    run,
+)
 from .config import TidyConfig, load_tidy, tidy_dirs
 from .system_includes import tool_flags
 
@@ -172,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
     default_baseline = os.path.abspath(project / config.baseline)
     baseline = a.baseline if a.baseline is not None else default_baseline
     # Whether FILE is the configured baseline: the same file, or, while it
-    # does not exist, the same path once made absolute.
+    # does not exist but its directory does, the same path once made absolute.
     is_default = _same(baseline, default_baseline) or (
         os.path.isdir(os.path.dirname(os.path.abspath(baseline)))
         and os.path.abspath(baseline) == default_baseline
@@ -199,6 +212,12 @@ def main(argv: list[str] | None = None) -> int:
         f"names in the hook's additional_dependencies, else this hook's default, {DEFAULT_CLANG_TIDY_PIN}; <rev> is the",
         "revision the project's .pre-commit-config.yaml pins for this repository",
     ]
+
+    def with_pin_command(mode: str) -> list[str]:
+        """The command running this script in mode with the pinned
+        clang-tidy, and what fills in its placeholders."""
+        return [f"  {with_pin} {SELF} --{mode}{rerun}", *pin_explained]
+
     wheel = _wheel() if pinned else None
     if pinned and wheel is None:
         if os.environ.get("PRE_COMMIT") == "1":
@@ -210,8 +229,7 @@ def main(argv: list[str] | None = None) -> int:
         die(
             f"--{a.mode} with {baseline} needs the clang-tidy wheel installed beside this package, and there is none",
             "run it as",
-            f"  {with_pin} {SELF} --{a.mode}{rerun}",
-            *pin_explained,
+            *with_pin_command(a.mode),
         )
     pin = wheel[0] if wheel else None
     pin_release = None
@@ -229,15 +247,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     update_hint = [
         "rewrite the baseline with the pinned clang-tidy:",
-        f"  {with_pin} {SELF} --update{rerun}",
-        *pin_explained,
+        *with_pin_command("update"),
         installed,
     ]
     missing_hint = (
         [
             "run with the pinned clang-tidy:",
-            f"  {with_pin} {SELF} --{a.mode}{rerun}",
-            *pin_explained,
+            *with_pin_command(a.mode),
         ]
         if is_default
         else [
@@ -363,14 +379,17 @@ def _walk_files(start: str, follow: bool) -> list[str]:
 
 
 def _scanned_files(
-    root: str, build: str, dirs, config: TidyConfig
+    root: str, build: str, dirs, config: TidyConfig, strict: bool = True
 ) -> tuple[list[str], list[str]]:
     """The files the NOLINT scan reads, each path spelling once, and the
     filled-in headers among them. Every file, whatever its extension, since
     clang-tidy reads any file a source includes, except editor and Finder
     files. The header CMake fills in from each template <dir>/<path>.in,
     <build>/<dir>/<path>, is scanned too, so that a directive in a template
-    is keyed by the code it covers once filled in."""
+    is keyed by the code it covers once filled in. Without strict, as for
+    the checks that run before the NOLINT scan, a template without its
+    filled-in header is passed over, so that the scan stops on it where the
+    original does."""
     spelled = {}
     for d in dirs["sources"] + dirs["read"] + dirs["template-dirs"]:
         for path in _walk_files(os.path.join(root, d), follow=True):
@@ -387,12 +406,14 @@ def _scanned_files(
             # A template named otherwise, or not filled in, would leave the
             # code its directives cover unscanned.
             if not os.path.isfile(out):
+                if not strict:
+                    continue
                 die(
                     f"the template {template} has no filled-in header at {out}",
                     f"name a template under {d}/ <its output>.in, and fill it in with configure_file()",
                 )
             generated.append(out)
-    files = [p for p in spelled if not tt.is_editor_name(os.fsencode(p))]
+    files = [p for p in spelled if not is_editor_file(p)]
     return files + [g for g in generated if g not in spelled], generated
 
 
@@ -524,7 +545,9 @@ def _analyze(
         if _git_ok(root):
             dirty += [
                 b"?? " + os.fsencode(p)
-                for p in _unvouched(root, *_scanned_files(root, build, dirs, config))
+                for p in _unvouched(
+                    root, *_scanned_files(root, build, dirs, config, strict=False)
+                )
             ]
         if dirty:
             die(
@@ -541,11 +564,15 @@ def _analyze(
             ["git", "-C", root, "ls-files", "--others", "--", *guarded], Path(root)
         ).stdout
         listed = [
-            x for x in found.split("\n") if x and not tt.is_editor_name(os.fsencode(x))
+            os.fsdecode(x)
+            for x in tt.drop_editor_files(os.fsencode(found).split(b"\n"))
+            if x
         ]
         listed += [
             p
-            for p in _unvouched(root, *_scanned_files(root, build, dirs, config))
+            for p in _unvouched(
+                root, *_scanned_files(root, build, dirs, config, strict=False)
+            )
             if p not in listed
         ]
         if listed:
@@ -884,10 +911,7 @@ def _analyze(
 
 def _rank(items: list[bytes]) -> None:
     """Prints identical items counted, most frequent first."""
-    counts = {}
-    for x in items:
-        counts[x] = counts.get(x, 0) + 1
-    for k, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
+    for k, c in sorted(Counter(items).items(), key=lambda kv: (-kv[1], kv[0])):
         sys.stdout.flush()
         sys.stdout.buffer.write(b"%7d %s\n" % (c, k))
     sys.stdout.flush()

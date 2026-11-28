@@ -3,7 +3,7 @@
 # Copyright 2025 ultimatile. Licensed under the Apache License, Version 2.0.
 # Changes from upstream: a module, not a script; the sources are those under
 # configured directories with configured suffixes, not those under source/;
-# die and run come from common; tool_flags returns what the script's main
+# die and run_checked come from common; tool_flags returns what the script's main
 # printed.
 """Find the system include directories a build's compiler searches, for a
 clang-based tool that reads the build's compile commands.
@@ -18,8 +18,10 @@ as -isystem, -idirafter or -iframework. A tool built apart from the system,
 such as the clang-tidy wheel from PyPI or include-what-you-use from nixpkgs,
 does not otherwise find the standard library the build uses on macOS. The
 compiler's builtin-header directory stays the tool's own, and the
-directories the options name themselves are left out, since a tool that runs
-the compile commands reads those from the options.
+directories the options name with -I, -F, -iquote, -idirafter and
+-iframework are left out; tool_flags, for a tool that runs the compile
+commands itself, leaves out their -isystem directories too, which that tool
+reads from the commands.
 """
 
 import json

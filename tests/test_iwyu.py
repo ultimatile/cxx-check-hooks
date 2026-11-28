@@ -105,13 +105,9 @@ def test_mapping_file_decides_the_verdict(tree):
         },
     )
     assert tree.port_iwyu().returncode == 0
-    cfg = tree.root / ".cxx-check-hooks.toml"
-    (tree.tmp / "dep.toml").write_text(
-        cfg.read_text().replace(
-            'mapping-files = ["iwyu.imp"]', 'mapping-files = ["iwyu.imp", "dep.imp"]'
-        )
+    q = with_config(
+        tree, 'mapping-files = ["iwyu.imp"]', 'mapping-files = ["iwyu.imp", "dep.imp"]'
     )
-    q = tree.port_iwyu("--config", str(tree.tmp / "dep.toml"))
     assert q.returncode == 1 and b"dep/public.hpp" in q.stdout
 
 
@@ -186,33 +182,32 @@ def test_sparse_checkout(tree):
     both_stop(tree, b"leaves out")
 
 
+def with_config(tree, old: str, new: str):
+    """Runs the port with the fixture's configuration, old replaced by new."""
+    text = (tree.root / ".cxx-check-hooks.toml").read_text()
+    assert old in text, old
+    variant = tree.tmp / "variant.toml"
+    variant.write_text(text.replace(old, new))
+    return tree.port_iwyu("--config", str(variant))
+
+
 def test_map_headers_dir_without_headers(tree):
-    cfg = tree.root / ".cxx-check-hooks.toml"
-    (tree.tmp / "c.toml").write_text(
-        cfg.read_text().replace('suffix = ".hpp"', 'suffix = ".hh"')
-    )
-    q = tree.port_iwyu("--config", str(tree.tmp / "c.toml"))
+    q = with_config(tree, 'suffix = ".hpp"', 'suffix = ".hh"')
     assert q.returncode == 1 and b"lists no tracked header ending in .hh" in q.stderr
 
 
 def test_configure_writing_no_database(tree):
-    cfg = tree.root / ".cxx-check-hooks.toml"
     assert tree.port_iwyu().returncode == 0
-    (tree.tmp / "c.toml").write_text(
-        cfg.read_text().replace(
-            "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "-DCMAKE_EXPORT_COMPILE_COMMANDS=OFF"
-        )
+    q = with_config(
+        tree,
+        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+        "-DCMAKE_EXPORT_COMPILE_COMMANDS=OFF",
     )
-    q = tree.port_iwyu("--config", str(tree.tmp / "c.toml"))
     assert q.returncode == 1 and b"was not rewritten by the configure" in q.stderr
 
 
 def test_version_warning(tree):
-    cfg = tree.root / ".cxx-check-hooks.toml"
-    (tree.tmp / "c.toml").write_text(
-        cfg.read_text().replace('version = "0.27"', 'version = "0.0"')
-    )
-    q = tree.port_iwyu("--config", str(tree.tmp / "c.toml"))
+    q = with_config(tree, 'version = "0.27"', 'version = "0.0"')
     assert q.returncode == 0
     assert (
         b"warning: the headers were checked with include-what-you-use 0.0, not "
@@ -221,11 +216,7 @@ def test_version_warning(tree):
 
 
 def test_no_headers_configured(tree):
-    cfg = tree.root / ".cxx-check-hooks.toml"
-    (tree.tmp / "c.toml").write_text(
-        cfg.read_text().replace('headers = ["include/tcapi"]', "headers = []")
-    )
-    q = tree.port_iwyu("--config", str(tree.tmp / "c.toml"))
+    q = with_config(tree, 'headers = ["include/tcapi"]', "headers = []")
     assert q.returncode == 0 and b"no headers configured" in q.stdout
 
 

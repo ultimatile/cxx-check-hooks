@@ -262,6 +262,7 @@ def test_analyzed_count():
 def test_shell_quote():
     assert tt.shell_quote(b"/a/b.cpp") == b"/a/b.cpp"
     assert tt.shell_quote(b"/a b/it's.cpp") == b"'/a b/it'\"'\"'s.cpp'"
+    assert tt.shell_quote(b"") == b""
 
 
 def test_parse_suppressed():

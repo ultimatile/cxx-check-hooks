@@ -33,14 +33,14 @@ The `clang-tidy-baseline` hook pins clang-tidy by installing a [PyPI `clang-tidy
 
 ```yaml
       - id: clang-tidy-baseline
-        additional_dependencies: ["clang-tidy==22.1.8"]
+        additional_dependencies: ["clang-tidy==23.1.3"]
 ```
 
 pre-commit replaces the hook's list with yours, so the list must name the `clang-tidy` wheel. Some wheels ship no `run-clang-tidy.py`, 21.1.6 and 22.1.7 among them; with one of those, the hook takes `run-clang-tidy` from `PATH`.
 
 ## Configuration
 
-Each hook reads its table of `.cxx-check-hooks.toml` at the project's git top level; `--config FILE` names another file. A key the tables do not define, a value of another type, and a path that does not exist each stop the hook with a message naming it. An empty array is no error: `headers = []` checks no header.
+Each hook reads its table of `.cxx-check-hooks.toml` at the project's git top level; `--config FILE` names another file. A key the tables do not define, a value of another type, and a path in `headers`, `sources`, `untracked`, `submodules`, `mapping-files`, `map-headers`, `read` or `template-dirs` that does not exist each stop the hook with a message naming it. An empty array is no error: `headers = []` checks no header.
 
 ```toml
 [iwyu]
@@ -108,7 +108,7 @@ cxx-check-tidy-baseline --check    # compare them with the baseline
 cxx-check-tidy-baseline --update   # rewrite the baseline
 ```
 
-`pre-commit run clang-tidy-baseline --hook-stage manual` runs `--check` as the pre-push hook does. With the configured baseline, `--check` and `--update` need the clang-tidy wheel installed beside the package, and stop unless that clang-tidy's version line is `LLVM version X.Y.Z`, X.Y.Z being the first three parts of the wheel's version. Run them with the version the project's hook installs, for example with [uv](https://docs.astral.sh/uv/):
+`pre-commit run clang-tidy-baseline --hook-stage manual` runs `--check` as the pre-push hook does. With the configured baseline, `--check` and `--update` need the clang-tidy wheel installed beside the package, whose version is the pin, and stop unless the clang-tidy they run, the wheel's own unless `CLANG_TIDY` names another, prints the version line `LLVM version X.Y.Z`, X.Y.Z being the first three parts of the pin. Run them with the version the project's hook installs, for example with [uv](https://docs.astral.sh/uv/):
 
 ```bash
 env -u CLANG_TIDY uv run --no-project --with clang-tidy==<version> \
@@ -118,7 +118,7 @@ env -u CLANG_TIDY uv run --no-project --with clang-tidy==<version> \
 
 `<version>` is the pin, and `<rev>` the `rev` of the project's `.pre-commit-config.yaml`. When `CLANG_TIDY` is set, it names the clang-tidy to run, and `run-clang-tidy` is taken from beside it, else from `PATH`.
 
-The pre-push hook and the manual stage analyze the working tree, so they stop unless the pushed commit is `HEAD`, and on a staged change, an untracked file, a submodule with changes to its tracked files or commits, an ignored file under the directories the analysis reads, or a file reached there through a symbolic link that git does not track; untracked or ignored editor and Finder files (`*~`, `*.swp`, `*.swo`, `#*#`, `.#*`, `.DS_Store`) do not count. `--update` likewise refuses while a file the analysis reads is not tracked. A push that reaches a root commit, such as the first push of a new repository, names no pushed commit to pre-commit, and the hook stops; check it with the manual stage and push with `SKIP=clang-tidy-baseline`.
+The pre-push hook and the manual stage analyze the working tree, so they stop unless the pushed commit is `HEAD`, and on a staged change, an untracked file, a submodule with changes to its tracked files or commits, an ignored file under the directories the analysis reads, or a file reached there through a symbolic link that git does not track; untracked or ignored editor and Finder files (`*~`, `*.swp`, `*.swo`, `#*#`, `.#*`, `.DS_Store`) do not count. `--update` likewise refuses, in a git checkout, while a file the analysis reads is not tracked, the headers CMake fills in aside. A push that reaches a root commit, such as the first push of a new repository, names no pushed commit to pre-commit, and the hook stops; check it with the manual stage and push with `SKIP=clang-tidy-baseline`.
 
 ### Comparing in another environment
 
@@ -127,21 +127,21 @@ The baseline belongs to the clang-tidy version and the build configuration it re
 ```bash
 git worktree add ../base <base commit>
 # Configure ../base and your tree the same way, with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON.
-cxx-check-tidy-baseline --update --baseline /tmp/base.txt --root ../base <build directory of ../base>
-cxx-check-tidy-baseline --check --baseline /tmp/base.txt <build directory of your tree>
+cxx-check-tidy-baseline --update --baseline <file> --root ../base <build directory of ../base>
+cxx-check-tidy-baseline --check --baseline <file> <build directory of your tree>
 ```
 
 The configuration comes from the tree you run in, also for the base worktree. A `sources`, `read` or `template-dirs` directory that the base tree lacks reads as empty there.
 
 ## The baseline
 
-`--update` writes, after a header line, clang-tidy's version line, one `config` line per source holding its `-D`, `-U`, `-std`, `-include`, `-include-pch` and `-imacros` options (CMake's `-Xclang` forms of the last two included), and counts of these keys:
+`--update` writes, after a header line, clang-tidy's version line, one `config` line per distinct option set each source compiles with, holding its `-D`, `-U`, `-std`, `-include`, `-include-pch` and `-imacros` options (CMake's `-Xclang` forms of `-include` and `-include-pch` included), and counts of these keys:
 
 - `warning`: the file, the checks, the message and the text of the flagged line, without its line number, so moving code changes no key;
 - `nolint`: the file, the directive's line, and the line it covers, or for a `NOLINTBEGIN` block a checksum of the lines up to its `NOLINTEND`;
 - `suppressed`: each source's count of diagnostics NOLINT directives suppress in its translation unit.
 
-Paths are relative to the analyzed tree, and the build directory is written `<build>`. A warning in a header counts once, however many sources include it. `--check` compares nothing when the version differs, or when a source present on both sides has different options, because the counts would then differ for reasons other than the code; otherwise it prints each key whose count changed, with the change.
+Paths are relative to the analyzed tree, and the build directory is written `<build>`; in the `config` lines' options, the analyzed tree is written `<root>`. A warning in a header counts once, however many sources include it. `--check` compares nothing when the version differs, or when a source present on both sides has different options, because the counts would then differ for reasons other than the code; otherwise it prints each key whose count changed, with the change.
 
 ### NOLINT directives
 
@@ -160,7 +160,7 @@ code; // NOLINT(<checks>): <reason>
 
 The check does not see a warning that replaces a fixed one with the same file, check, message and line text, nor one suppressed diagnostic replacing another under the same directives with every count unchanged, nor, in the rare case that the block's checksum collides, an edit inside a `NOLINTBEGIN` block. It records only the options named above, not, for example, `-O` or `-f` options, nor the versions of dependencies or of the standard library; a change in those can change the warnings.
 
-The parsing assumes a build whose selected compile commands run in the build directory and use no response file, and the `run-clang-tidy` output of LLVM 21 or 23. It also assumes that source text does not imitate clang-tidy's own output: a diagnostic message that spans lines can be misread if one of its lines looks like a `file:L:C: warning:` line, a source excerpt line such as `   12 | `, or a check list such as `[module-check]`. A line holding a NUL byte is read up to that byte, as macOS's awk reads it in the original script. Outside these bounds the hook stops where it can tell, and may otherwise miss a change.
+The parsing assumes a build whose selected compile commands run in the build directory and use no response file, and the `run-clang-tidy` output of LLVM 21 or 23. It also assumes that source text does not imitate clang-tidy's own output: a diagnostic message that spans lines can be misread if one of its lines looks like a `file:L:C: warning:` line, a source excerpt line such as `   12 | `, or a check list such as `[module-check]`. A line holding a NUL byte is read up to that byte. Outside these bounds the hook stops where it can tell, and may otherwise miss a change.
 
 ## License
 

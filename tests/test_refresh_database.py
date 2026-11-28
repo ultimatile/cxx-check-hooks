@@ -7,6 +7,7 @@ import os
 import sys
 
 import pytest
+from conftest import stops
 
 from cxx_check_hooks.common import refresh_database
 
@@ -53,9 +54,9 @@ def test_left_in_place_stops_and_keeps_the_file(tmp_path, capsys, content):
     db = tmp_path / "compile_commands.json"
     db.write_text(content)
     before = os.stat(db)
-    with pytest.raises(SystemExit):
-        refresh_database(db, [[PY, "-c", "pass"]], tmp_path)
-    assert "was not rewritten" in capsys.readouterr().err
+    assert "was not rewritten" in stops(
+        capsys, refresh_database, db, [[PY, "-c", "pass"]], tmp_path
+    )
     after = os.stat(db)
     assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
     assert db.read_text() == content
@@ -63,26 +64,30 @@ def test_left_in_place_stops_and_keeps_the_file(tmp_path, capsys, content):
 
 
 def test_missing_stops(tmp_path, capsys):
-    with pytest.raises(SystemExit):
-        refresh_database(
-            tmp_path / "compile_commands.json", [[PY, "-c", "pass"]], tmp_path
-        )
-    assert "was not written" in capsys.readouterr().err
+    assert "was not written" in stops(
+        capsys,
+        refresh_database,
+        tmp_path / "compile_commands.json",
+        [[PY, "-c", "pass"]],
+        tmp_path,
+    )
 
 
 def test_directory_stops(tmp_path, capsys):
     (tmp_path / "compile_commands.json").mkdir()
-    with pytest.raises(SystemExit):
-        refresh_database(
-            tmp_path / "compile_commands.json", [[PY, "-c", "pass"]], tmp_path
-        )
-    assert "was not written" in capsys.readouterr().err
+    assert "was not written" in stops(
+        capsys,
+        refresh_database,
+        tmp_path / "compile_commands.json",
+        [[PY, "-c", "pass"]],
+        tmp_path,
+    )
 
 
 def test_failing_configure_stops_and_keeps_the_file(tmp_path, capsys):
     db = tmp_path / "compile_commands.json"
     db.write_text("keep")
-    with pytest.raises(SystemExit):
-        refresh_database(db, [[PY, "-c", "import sys; sys.exit(3)"]], tmp_path)
-    assert "failed" in capsys.readouterr().err
+    assert "failed" in stops(
+        capsys, refresh_database, db, [[PY, "-c", "import sys; sys.exit(3)"]], tmp_path
+    )
     assert db.read_text() == "keep"
