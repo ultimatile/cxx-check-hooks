@@ -366,9 +366,27 @@ def _git_ok(root: str) -> bool:
 
 def _walk_files(start: str, follow: bool) -> list[str]:
     """The regular files under start, spelled from start as find spells them;
-    with follow, through symbolic links."""
+    with follow, through symbolic links, passing over a directory that is
+    one of its own ancestors on the walk, as macOS's find -L does."""
     out = []
-    for dirpath, _, filenames in os.walk(start, followlinks=follow):
+    # For each directory still to be walked, the (st_dev, st_ino) of its
+    # ancestors on the walk.
+    ancestors: dict[str, set[tuple[int, int]]] = {}
+    for dirpath, dirnames, filenames in os.walk(start, followlinks=follow):
+        if follow:
+            st = os.stat(dirpath)
+            above = ancestors.pop(dirpath, set()) | {(st.st_dev, st.st_ino)}
+            kept = []
+            for d in dirnames:
+                sub = os.path.join(dirpath, d)
+                try:
+                    dst = os.stat(sub)
+                except OSError:
+                    continue
+                if (dst.st_dev, dst.st_ino) not in above:
+                    kept.append(d)
+                    ancestors[sub] = above
+            dirnames[:] = kept
         for name in filenames:
             path = os.path.join(dirpath, name)
             try:

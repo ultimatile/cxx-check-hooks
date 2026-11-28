@@ -368,6 +368,22 @@ def test_nul_byte(project):
     assert_same_update(p)
 
 
+@pytest.mark.skipif(
+    sys.platform != "darwin",
+    reason="the port follows a link loop as macOS's find -L does",
+)
+def test_symlink_loop(project):
+    # Links back to the directory they are in and to its parent: macOS's
+    # find -L passes over both, so each directive is keyed once.
+    p = project("tidy/basic")
+    os.symlink(".", p.root / "include/fixture/self")
+    os.symlink("..", p.root / "include/fixture/up")
+    p.configure()
+    out = assert_same_update(p)
+    assert b"nolint\tinclude/fixture/self/" not in out
+    assert b"nolint\tinclude/fixture/up/" not in out
+
+
 def test_base_tree_without_configuration(project, tmp_path):
     base = project("tidy/basic", name="base")
     base.write(
