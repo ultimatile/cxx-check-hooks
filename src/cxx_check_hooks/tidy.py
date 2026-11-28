@@ -301,8 +301,6 @@ def main(argv: list[str] | None = None) -> int:
                 "put a run-clang-tidy on PATH",
             ]
         elif is_default:
-            # Whether the pinned wheel ships a runner is known only where the
-            # wheel was read, which count mode does not do.
             details = [
                 *missing_hint,
                 "the pinned clang-tidy finds a runner only if its wheel ships run-clang-tidy.py",

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -92,6 +93,16 @@ def test_count_and_other_baseline_read_no_pin(built, monkeypatch, capsys):
     assert code == 0, err
 
 
+def git_only_path(tmp_path) -> str:
+    """A PATH holding git alone, so that no clang-tidy or run-clang-tidy the
+    system installs, as in /usr/bin of GitHub's Ubuntu runner, is found."""
+    d = tmp_path / "git-only"
+    d.mkdir(exist_ok=True)
+    if not (d / "git").exists():
+        (d / "git").symlink_to(shutil.which("git"))
+    return str(d)
+
+
 def version_printer(path, version="21.1.6"):
     """A clang-tidy at path that only prints its version line."""
     return write_script(path, f"#!/bin/sh\necho '  LLVM version {version}'\n")
@@ -135,7 +146,7 @@ def test_runner_message_for_a_wheel_without_one(built, monkeypatch, capsys, tmp_
     lone = tmp_path / "data" / "bin"
     version_printer(lone / "clang-tidy")
     monkeypatch.setattr(tidy, "_wheel", lambda: ("21.1.6", lone / "clang-tidy"))
-    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setenv("PATH", git_only_path(tmp_path))
     code, err = in_process(built, monkeypatch, capsys, "--check")
     assert code == 1 and "run-clang-tidy not found" in err
     assert "the installed clang-tidy wheel, 21.1.6, ships no run-clang-tidy.py" in err
@@ -365,8 +376,8 @@ def test_argument_errors(capsys, args, says):
     assert says in stops(capsys, tidy.parse_args, args)
 
 
-def test_count_mode_hint_names_no_mode(built, monkeypatch, capsys):
-    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+def test_count_mode_hint_names_no_mode(built, monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("PATH", git_only_path(tmp_path))
     code, err = in_process(built, monkeypatch, capsys)
     assert code == 1 and "run with the pinned clang-tidy:" in err
     assert "--count" not in err and "cxx-check-tidy-baseline\n" in err
