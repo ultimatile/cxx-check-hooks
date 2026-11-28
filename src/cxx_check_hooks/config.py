@@ -273,10 +273,14 @@ def check_iwyu_paths(config: IwyuConfig, root: Path) -> None:
     for key, entries in (
         ("sources", config.sources),
         ("untracked", config.untracked),
-        ("mapping-files", config.mapping_files),
     ):
         for entry in entries:
             _must_exist(root, key, entry)
+    # IWYU reads a mapping file, and passes a header whose mapping file it
+    # cannot open, so a symbolic link must reach one.
+    for entry in config.mapping_files:
+        if not os.path.exists(root / entry):
+            die(f"`mapping-files` entry {entry} does not exist under {root}")
     for entry in config.submodules:
         _must_exist(root, "submodules", entry)
         if _norm(entry) not in links:

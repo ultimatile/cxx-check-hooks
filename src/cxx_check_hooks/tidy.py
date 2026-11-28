@@ -291,16 +291,17 @@ def main(argv: list[str] | None = None) -> int:
         if runner is not None:
             break
     if runner is None:
+        # When the wheel's own clang-tidy is the one run, running again with
+        # the same wheel would find no runner either.
         details = (
-            [f"the installed clang-tidy wheel, {pin}, ships no run-clang-tidy.py"]
-            if wheel
-            else []
+            [
+                f"the installed clang-tidy wheel, {pin}, ships no run-clang-tidy.py",
+                "put a run-clang-tidy on PATH",
+            ]
+            if wheel is not None and tidy_path == str(wheel[1])
+            else missing_hint
         )
-        die(
-            f"run-clang-tidy not found next to {tidy_path} or on PATH",
-            *details,
-            *missing_hint,
-        )
+        die(f"run-clang-tidy not found next to {tidy_path} or on PATH", *details)
     version_out = run([tidy_path, "--version"], Path(root))
     if version_out.returncode != 0:
         die(f"cannot run {tidy_path} --version:", *version_out.stdout.splitlines())
@@ -343,7 +344,10 @@ def main(argv: list[str] | None = None) -> int:
     )
 
 
-def _fallback_hint() -> None:
+def _fallback_hint(config: str | None) -> None:
+    """The steps of the comparison in another environment, carrying the
+    run's --config."""
+    cfg = f" --config {shlex.quote(config)}" if config is not None else ""
     print(
         f"""To compare in this environment, measure the change's base commit here too
 (GCC or Clang builds only, with the run-clang-tidy of LLVM 21 or 23, whose output
@@ -351,8 +355,8 @@ this script reads):
   git worktree add <dir> <base commit>
   configure <dir> and this tree the same way, with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
   put the clang-tidy to use first on PATH, or set CLANG_TIDY to it
-  {SELF} --update --baseline <file> --root <dir> <dir's build directory>
-  {SELF} --check --baseline <file> <this tree's build directory>
+  {SELF} --update{cfg} --baseline <file> --root <dir> <dir's build directory>
+  {SELF} --check{cfg} --baseline <file> <this tree's build directory>
 The README describes this. To push without the check: SKIP=clang-tidy-baseline git push""",
         file=sys.stderr,
     )
@@ -501,7 +505,7 @@ def _analyze(
                 for line in update_hint:
                     print(line, file=sys.stderr)
                 return 1
-            _fallback_hint()
+            _fallback_hint(a.config)
             return 1
 
     # pre-commit sets PRE_COMMIT for every run, and PRE_COMMIT_REMOTE_NAME
@@ -723,7 +727,7 @@ def _analyze(
                 + b"\n"
             )
             sys.stderr.flush()
-            _fallback_hint()
+            _fallback_hint(a.config)
             return 1
 
     # --- NOLINT directives ----------------------------------------------------

@@ -136,6 +136,19 @@ def test_runner_message_for_a_wheel_without_one(built, monkeypatch, capsys, tmp_
     code, err = in_process(built, monkeypatch, capsys, "--check")
     assert code == 1 and "run-clang-tidy not found" in err
     assert "the installed clang-tidy wheel, 21.1.6, ships no run-clang-tidy.py" in err
+    # Running again with the same wheel would not help.
+    assert "put a run-clang-tidy on PATH" in err and "--with clang-tidy==" not in err
+    # With CLANG_TIDY naming another clang-tidy, the wheel's directory is not
+    # searched, and running with the wheel's own may help.
+    other = write_script(
+        tmp_path / "other" / "clang-tidy", "#!/bin/sh\necho '  LLVM version 21.1.6'\n"
+    )
+    code, err = in_process(
+        built, monkeypatch, capsys, "--check", env={"CLANG_TIDY": str(other)}
+    )
+    assert code == 1 and "run-clang-tidy not found" in err
+    assert "ships no run-clang-tidy.py" not in err
+    assert "run with the pinned clang-tidy:" in err
 
 
 def test_absolute_console_script_without_path(built):
@@ -302,6 +315,12 @@ def test_fallback_advice(built):
         and "cxx-check-tidy-baseline --update --baseline <file>" in err
     )
     assert "intel" not in err and "CONTRIBUTING" not in err
+    # The steps carry the run's --config.
+    cfg = p.root / ".cxx-check-hooks.toml"
+    (p.root / "alt.toml").write_text(cfg.read_text())
+    err = p.port_tidy("--check", "--config", "alt.toml", "--baseline", o).stderr
+    assert b"--update --config alt.toml --baseline <file>" in err
+    assert b"--check --config alt.toml --baseline <file>" in err
 
 
 def test_help():

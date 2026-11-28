@@ -90,6 +90,13 @@ def test_errors(repo, capsys, kw, says):
     assert says in stops(capsys, c.check_iwyu_paths, iwyu(**kw), repo)
 
 
+def test_mapping_file_link_to_nothing(repo, capsys):
+    os.symlink("gone.imp", repo / "dangling.imp")
+    assert "`mapping-files` entry dangling.imp does not exist" in stops(
+        capsys, c.check_iwyu_paths, iwyu(mapping_files=("dangling.imp",)), repo
+    )
+
+
 def test_headers_with_no_tracked_file(repo, capsys):
     (repo / "include/untracked_only").mkdir()
     (repo / "include/untracked_only/x.h").write_text("")
