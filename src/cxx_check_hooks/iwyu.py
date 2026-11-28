@@ -1,0 +1,258 @@
+# Ported from tcapi-backend-cytnx, scripts/iwyu-check.py at
+# https://github.com/r-ccs-cms/tcapi-backend-cytnx/blob/ca92a33350e408ec4118183818de9fb49949f1e3/scripts/iwyu-check.py
+# Copyright 2025 ultimatile. Licensed under the Apache License, Version 2.0.
+# Changes from upstream: the build directory, the configure commands, the
+# headers, the sources, the directories guarded against untracked files, the
+# submodules, the mappings, the extra IWYU options and the checked IWYU version
+# come from .cxx-check-hooks.toml; the compile database is checked for a
+# rewrite instead of being removed first, and generated headers are removed,
+# where a project needs it, by its own configure commands; a version mismatch
+# is reported on every run.
+"""Check a project's headers with include-what-you-use (IWYU).
+
+Usage: cxx-check-iwyu [--config FILE]
+
+Runs IWYU on every file git tracks under the configured `headers`
+directories that the working tree holds, each as its own main file, and
+exits nonzero when IWYU asks any of them to add or remove an include, or
+cannot parse one. The configuration is the [iwyu] table of
+.cxx-check-hooks.toml at the project's git top level, or the file --config
+names.
+
+The compile options come from a build the configure commands write, on
+every run. The selected sources must all compile with one set of options,
+which the headers are analyzed with. IWYU is also given the system include
+directories the build's compiler reports for those options, so that it reads
+the standard library the build uses rather than one of its own.
+
+IWYU reads the working tree, which pre-commit has reduced to what is staged,
+except for files git does not track and for submodules. So the check first
+stops when a file under an `untracked` directory is not tracked, editor and
+Finder files (*~, *.swp, *.swo, #*#, .#*, .DS_Store) aside, when a
+configured submodule is checked out at a commit other than the one the index
+records or has edited files, or when a sparse checkout leaves out a header.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from .common import (
+    containing_submodule,
+    die,
+    env_without_git_locals,
+    find_executable,
+    git,
+    git_paths,
+    project_root,
+    refresh_database,
+    run,
+    run_checked,
+    untracked,
+)
+from .config import IwyuConfig, check_iwyu_paths, load_iwyu
+from .system_includes import compile_options, system_includes, without_isystem
+
+
+def check_tree(config: IwyuConfig, root: Path) -> None:
+    for sub in config.submodules:
+        # The working tree against the index: a staged change of the pin
+        # passes, while a checkout at another commit and an edited file
+        # differ. Untracked files in the submodule are checked below, under
+        # the `untracked` directories.
+        spec = ["--ignore-submodules=untracked", "--", sub]
+        # --quiet exits with 1 for a difference; any other nonzero code is a failure.
+        if run_checked(["git", "diff", "--quiet", *spec], root, ok=(0, 1)).returncode:
+            die(
+                f"{sub} differs from the commit the index records:",
+                *git(root, "diff", "--submodule=short", *spec).splitlines(),
+            )
+    for directory in config.untracked:
+        files = untracked(root, directory)
+        if files:
+            die(
+                f"files under {directory}/ are not tracked, and IWYU would read them:",
+                *files,
+                "add them or move them out of the tree first",
+            )
+    # -t tags with S each file a sparse checkout leaves out of the working tree.
+    excluded = [
+        t[2:]
+        for t in git_paths(root, "ls-files", "-t", "--", *config.headers)
+        if t.startswith("S ")
+    ]
+    if excluded:
+        die("the sparse checkout leaves out headers IWYU cannot read:", *excluded)
+
+
+def checked_compile_options(config: IwyuConfig, root: Path, database: Path):
+    """The compiler of the selected sources, the directory they compile in,
+    and the options they all compile with, which must name a standard."""
+    compiler, directory, kept = compile_options(
+        database, root, config.sources, config.source_suffixes
+    )
+    if not any(arg.startswith("-std=") for arg in kept):
+        die(
+            f"the sources under {', '.join(config.sources)} in {database} compile with no -std option,",
+            f"so IWYU would parse the headers with its own default standard rather than {compiler}'s;",
+            "CMake leaves it out when the compiler's default meets the requirement, so make the",
+            "build pass one, or configure with a compiler whose default does not meet it",
+        )
+    return compiler, directory, kept
+
+
+def iwyu_version(iwyu: str) -> str:
+    words = run([iwyu, "--version"], Path.cwd()).stdout.split()
+    return words[1] if len(words) > 1 else "unknown"
+
+
+def mapping_entries(config: IwyuConfig, root: Path) -> list:
+    """For each map-headers table, every tracked file under its dir with its
+    suffix, spelled "<its path under dir>", mapped to its `to`, the file
+    `to` names itself excepted. A dir inside a submodule is listed by a git
+    run in that submodule."""
+    entries = []
+    for m in config.map_headers:
+        sub = containing_submodule(root, m.dir)
+        if sub is None:
+            listed = git_paths(root, "ls-files", "--", m.dir)
+            under = m.dir
+        else:
+            under = os.path.relpath(m.dir, sub)
+            listed = git_paths(root, "ls-files", "--", under, cwd=root / sub)
+        own = m.to.strip('<>"')
+        found = 0
+        for p in listed:
+            header = os.path.relpath(p, under)
+            if header.endswith(m.suffix):
+                found += 1
+                if header != own:
+                    entries.append(
+                        {"include": [f'"{header}"', "private", m.to, "public"]}
+                    )
+        if not found:
+            die(
+                f"the map-headers dir {m.dir} lists no tracked header ending in {m.suffix}",
+                "check the entry, and that a submodule holding it is checked out",
+            )
+    return entries
+
+
+def report(output: str) -> str:
+    """IWYU's output without the full include-list, which repeats what is kept."""
+    lines = []
+    skip = False
+    for line in output.splitlines():
+        if line.startswith("The full include-list for "):
+            skip = True
+        elif line == "---":
+            skip = False
+        elif not skip:
+            lines.append(line)
+    return "\n".join(lines).strip()
+
+
+def _parse(argv: list[str]) -> str | None:
+    config = None
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("-h", "--help"):
+            print(__doc__.strip())
+            sys.exit(0)
+        if arg == "--config":
+            if i + 1 >= len(argv) or not argv[i + 1]:
+                die("--config needs a path")
+            config = argv[i + 1]
+            i += 2
+            continue
+        die(f"unexpected argument {arg}", "run with --help for usage")
+    return config
+
+
+def main(argv: list[str] | None = None) -> int:
+    config_path = _parse(sys.argv[1:] if argv is None else argv)
+    root = project_root()
+    config = load_iwyu(root, config_path)
+    if not config.headers:
+        print("include-what-you-use: no headers configured")
+        return 0
+    check_iwyu_paths(config, root)
+    check_tree(config, root)
+    iwyu = find_executable("include-what-you-use")
+    if iwyu is None:
+        die("include-what-you-use not found on PATH")
+    entries = mapping_entries(config, root)
+    database = root / config.build_dir / "compile_commands.json"
+    refresh_database(database, config.configure, root, env_without_git_locals(root))
+    compiler, directory, options = checked_compile_options(config, root, database)
+    system = system_includes(compiler, directory, options)
+    # Run by hand, the check reads the working tree, which lacks a header
+    # deleted but not staged; under pre-commit the header is still there. A
+    # symbolic link whose target is missing is kept, so that IWYU fails on it.
+    headers = [
+        h
+        for h in git_paths(root, "ls-files", "--", *config.headers)
+        if os.path.lexists(root / h)
+    ]
+    version = iwyu_version(iwyu)
+    with tempfile.TemporaryDirectory() as tmp:
+        flags = []
+        if entries:
+            mapping = Path(tmp) / "mapping.imp"
+            mapping.write_text(json.dumps(entries, indent=1))
+            flags += ["-Xiwyu", f"--mapping_file={mapping}"]
+        for f in config.mapping_files:
+            flags += ["-Xiwyu", f"--mapping_file={(root / f).resolve()}"]
+        for arg in config.iwyu_args:
+            flags += ["-Xiwyu", arg]
+        flags += ["-Xiwyu", "--error"]
+
+        def check(header: str):
+            # -x c++-header, not c++: under -x c++, clang ignores #pragma once
+            # in the main file, so an include cycle would parse it twice.
+            cmd = [
+                iwyu,
+                *without_isystem(options),
+                *system,
+                "-w",
+                "-x",
+                "c++-header",
+                "-fsyntax-only",
+                *flags,
+                str(root / header),
+            ]
+            return header, run(cmd, Path(directory))
+
+        with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
+            results = list(pool.map(check, headers))
+
+    mismatch = (
+        f"the headers were checked with include-what-you-use {config.version}, not {version}"
+        if config.version is not None and version != config.version
+        else None
+    )
+    failed = [(h, r) for h, r in results if r.returncode != 0]
+    for header, result in failed:
+        print(f"== {header}\n{report(result.stdout)}\n")
+    if not failed:
+        print(f"include-what-you-use: {len(headers)} headers checked")
+        if mismatch:
+            print(f"warning: {mismatch}")
+        return 0
+    print(
+        f"include-what-you-use {version}: {len(failed)} of {len(headers)} headers failed,"
+        f" with the options and standard library of {compiler}"
+    )
+    if mismatch:
+        print(mismatch)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
