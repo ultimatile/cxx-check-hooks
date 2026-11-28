@@ -82,7 +82,8 @@ build-dir = "build-tidy"
 # Shown where the build needs configuring.
 configure-hint = "cmake --preset dev-tidy"
 # The sources analyzed: the compile-database entries under these directories
-# with these suffixes, every such file on disk among them.
+# with these suffixes, every such file on disk among them; as for [iwyu],
+# they must all compile with one set of options.
 sources = ["source"]
 source-suffixes = [".cpp", ".cc", ".cxx"]
 # Directories the analysis also reads: the NOLINT check and the untracked and
@@ -135,7 +136,7 @@ The configuration comes from the tree you run in, also for the base worktree. A 
 
 ## The baseline
 
-`--update` writes, after a header line, clang-tidy's version line, one `config` line per distinct option set each source compiles with, holding its `-D`, `-U`, `-std`, `-include`, `-include-pch` and `-imacros` options (CMake's `-Xclang` forms of `-include` and `-include-pch` included), and counts of these keys:
+`--update` writes, after a header line, clang-tidy's version line, `config` lines holding each source's `-D`, `-U`, `-std`, `-include`, `-include-pch` and `-imacros` options (CMake's `-Xclang` forms of `-include` and `-include-pch` included), and counts of these keys:
 
 - `warning`: the file, the checks, the message and the text of the flagged line, without its line number, so moving code changes no key;
 - `nolint`: the file, the directive's line, and the line it covers, or for a `NOLINTBEGIN` block a checksum of the lines up to its `NOLINTEND`;

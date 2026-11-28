@@ -401,8 +401,9 @@ def _walk_files(start: str, follow: bool) -> list[str]:
 def _scanned_files(
     root: str, build: str, dirs, config: TidyConfig, strict: bool = True
 ) -> tuple[list[str], list[str]]:
-    """The files the NOLINT scan reads, each path spelling once, and the
-    filled-in headers among them. Every file, whatever its extension, since
+    """The files the NOLINT scan reads, each path spelling once but for a
+    filled-in header, listed once per template-dirs entry that holds its
+    template, and the filled-in headers among them. Every file, whatever its extension, since
     clang-tidy reads any file a source includes, except editor and Finder
     files. The header CMake fills in from each template <dir>/<path>.in,
     <build>/<dir>/<path>, is scanned too, so that a directive in a template
