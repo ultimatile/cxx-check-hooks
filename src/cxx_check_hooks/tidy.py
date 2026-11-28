@@ -295,14 +295,20 @@ def main(argv: list[str] | None = None) -> int:
             find_executable(os.path.join(os.path.dirname(wheel[1]), name))
             for name in ("run-clang-tidy", "run-clang-tidy.py")
         )
-        details = (
-            [
+        if wheel is not None and not wheel_runs:
+            details = [
                 f"the installed clang-tidy wheel, {pin}, ships no run-clang-tidy.py",
                 "put a run-clang-tidy on PATH",
             ]
-            if wheel is not None and not wheel_runs
-            else missing_hint
-        )
+        elif is_default:
+            # Whether the pinned wheel ships a runner is known only where the
+            # wheel was read, which count mode does not do.
+            details = [
+                *missing_hint,
+                "the pinned clang-tidy finds a runner only if its wheel ships run-clang-tidy.py",
+            ]
+        else:
+            details = missing_hint
         die(f"run-clang-tidy not found next to {tidy_path} or on PATH", *details)
     version_out = run([tidy_path, "--version"], Path(root))
     if version_out.returncode != 0:

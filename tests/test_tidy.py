@@ -157,6 +157,11 @@ def test_runner_message_for_a_wheel_without_one(built, monkeypatch, capsys, tmp_
     assert code == 1 and "run-clang-tidy not found" in err
     assert "ships no run-clang-tidy.py" not in err
     assert "run with the pinned clang-tidy:" in err
+    assert "finds a runner only if its wheel ships run-clang-tidy.py" in err
+    # Count mode reads no wheel, so it gives the same advice.
+    code, err = in_process(built, monkeypatch, capsys, env={"CLANG_TIDY": str(other)})
+    assert code == 1 and "run-clang-tidy not found" in err
+    assert "finds a runner only if its wheel ships run-clang-tidy.py" in err
 
 
 def test_absolute_console_script_without_path(built):

@@ -101,7 +101,7 @@ The `iwyu` hook checks the configure's output by its inode and modification time
 
 ## Running by hand
 
-`cxx-check-iwyu` checks the working tree with the `iwyu` table. `cxx-check-tidy-baseline` takes the mode first:
+`cxx-check-iwyu` checks the working tree with the `iwyu` table. `cxx-check-tidy-baseline` runs in one of three modes:
 
 ```bash
 cxx-check-tidy-baseline            # count the warnings per check and per file
