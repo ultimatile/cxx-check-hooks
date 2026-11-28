@@ -215,8 +215,10 @@ def main(argv: list[str] | None = None) -> int:
 
     def with_pin_command(mode: str) -> list[str]:
         """The command running this script in mode with the pinned
-        clang-tidy, and what fills in its placeholders."""
-        return [f"  {with_pin} {SELF} --{mode}{rerun}", *pin_explained]
+        clang-tidy, and what fills in its placeholders. Count mode takes no
+        option."""
+        flag = "" if mode == "count" else f" --{mode}"
+        return [f"  {with_pin} {SELF}{flag}{rerun}", *pin_explained]
 
     wheel = _wheel() if pinned else None
     if pinned and wheel is None:
@@ -364,7 +366,7 @@ def _git_ok(root: str) -> bool:
 
 def _walk_files(start: str, follow: bool) -> list[str]:
     """The regular files under start, spelled from start as find spells them;
-    with follow, through symbolic links as find -L does."""
+    with follow, through symbolic links."""
     out = []
     for dirpath, _, filenames in os.walk(start, followlinks=follow):
         for name in filenames:
@@ -545,11 +547,15 @@ def _analyze(
         lines += [b"!! " + x for x in ignored.stdout.split(b"\n") if x]
         dirty = [x for x in tt.drop_editor_files(lines, status=True) if x]
         if _git_ok(root):
+            # Leave out the untracked and ignored files git has listed; a
+            # name git quotes is not matched here and is listed again.
+            named = {x[3:] for x in dirty if x[:3] in (b"?? ", b"!! ")}
             dirty += [
                 b"?? " + os.fsencode(p)
                 for p in _unvouched(
                     root, *_scanned_files(root, build, dirs, config, strict=False)
                 )
+                if os.fsencode(p) not in named
             ]
         if dirty:
             die(

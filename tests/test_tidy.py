@@ -196,6 +196,7 @@ def test_clean_tree_check(built, monkeypatch, capsys):
     git_init(p.root, p.env)
     (p.root / "include/fixture/ignored.log").write_text("")
     (p.root / "include/fixture/x.swp").write_text("")
+    (p.root / "include/fixture/new.hpp").write_text("")
     code, err = in_process(
         p,
         monkeypatch,
@@ -206,6 +207,9 @@ def test_clean_tree_check(built, monkeypatch, capsys):
     )
     assert code == 1 and "the working tree differs from HEAD" in err
     assert "!! include/fixture/ignored.log" in err and "x.swp" not in err
+    # A file git names without quotes once, as git lists it.
+    assert "?? include/fixture/ignored.log" not in err
+    assert err.count("include/fixture/new.hpp") == 1
 
 
 def test_missing_directories(built, monkeypatch, capsys, tmp_path):
@@ -321,6 +325,13 @@ def test_help():
 )
 def test_argument_errors(capsys, args, says):
     assert says in stops(capsys, tidy.parse_args, args)
+
+
+def test_count_mode_hint_names_no_mode(built, monkeypatch, capsys):
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    code, err = in_process(built, monkeypatch, capsys)
+    assert code == 1 and "run with the pinned clang-tidy:" in err
+    assert "--count" not in err and "cxx-check-tidy-baseline\n" in err
 
 
 def test_configure_hint(built, monkeypatch, capsys):
