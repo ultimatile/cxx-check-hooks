@@ -7,7 +7,15 @@ import shutil
 import sys
 
 import pytest
-from conftest import ORACLE, git_init, need, sh, skip_unless_required
+from conftest import (
+    ORACLE,
+    commit_more,
+    fake_git,
+    git_init,
+    need,
+    sh,
+    skip_unless_required,
+)
 
 
 @pytest.fixture
@@ -58,6 +66,12 @@ def test_clean_tree(tree):
     assert o.returncode == 0, o.stdout.decode() + o.stderr.decode()
     assert verdict(q) == verdict(o)
     assert b"3 headers checked" in q.stdout  # clean.h, uses_cytnx.h and version.h.in
+
+
+def test_port_alone_reads_no_git_warning_as_a_header(tree):
+    q = tree.port_iwyu(env=fake_git(tree, "echo 'warning: from git' >&2"))
+    assert q.returncode == 0, q.stdout.decode() + q.stderr.decode()
+    assert b"3 headers checked" in q.stdout
 
 
 def test_rejected_header(tree):
@@ -149,18 +163,13 @@ def test_untracked_in_submodule(tree):
 
 def test_submodule_at_another_commit(tree):
     sub = tree.root / "external/Cytnx"
-    env = dict(tree.env)
-    (sub / "include/more.hpp").write_text("#pragma once\n")
-    sh(["git", "add", "-A"], sub, env)
-    sh(["git", "commit", "-q", "-m", "more"], sub, env)
+    commit_more(sub, tree.env)
     both_stop(tree, b"differs from the commit the index records")
 
 
 def test_staged_submodule_pin_passes(tree):
     sub = tree.root / "external/Cytnx"
-    (sub / "include/more.hpp").write_text("#pragma once\n")
-    sh(["git", "add", "-A"], sub, tree.env)
-    sh(["git", "commit", "-q", "-m", "more"], sub, tree.env)
+    commit_more(sub, tree.env)
     sh(["git", "add", "external/Cytnx"], tree.root, tree.env)
     o, q = oracle(tree), tree.port_iwyu()
     assert o.returncode == 0 and verdict(q) == verdict(o)

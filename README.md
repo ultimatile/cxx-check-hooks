@@ -82,8 +82,7 @@ build-dir = "build-tidy"
 # Shown where the build needs configuring.
 configure-hint = "cmake --preset dev-tidy"
 # The sources analyzed: the compile-database entries under these directories
-# with these suffixes, every such file on disk among them; as for [iwyu],
-# they must all compile with one set of options.
+# with these suffixes; as for [iwyu], they must all compile with one set of options.
 sources = ["source"]
 source-suffixes = [".cpp", ".cc", ".cxx"]
 # Directories the analysis also reads: the NOLINT check and the untracked and

@@ -119,10 +119,25 @@ def write_script(path: Path, text: str) -> Path:
     return path
 
 
+def fake_git(p, body: str) -> dict:
+    """p's environment, but with a git that runs the shell line body, where
+    $* is its arguments, before the real git."""
+    d = p.tmp / "fakegit"
+    write_script(d / "git", f'#!/bin/sh\n{body}\nexec {shutil.which("git")} "$@"\n')
+    return dict(p.env, PATH=f"{d}{os.pathsep}{p.env['PATH']}")
+
+
 def git_init(path: Path, env: dict) -> None:
     sh(["git", "init", "-q"], path, env)
     sh(["git", "add", "-A"], path, env)
     sh(["git", "commit", "-q", "-m", "fixture"], path, env)
+
+
+def commit_more(sub: Path, env: dict) -> None:
+    """Commits a new header, include/more.hpp, in the repository sub."""
+    (sub / "include/more.hpp").write_text("#pragma once\n")
+    sh(["git", "add", "-A"], sub, env)
+    sh(["git", "commit", "-q", "-m", "more"], sub, env)
 
 
 def write_files(root: Path, files: dict) -> None:

@@ -169,3 +169,11 @@ def test_flag_sequences_match_the_original(tmp_path):
     ).stdout.split("\n")
     assert tool == [x for x in original if x]
     assert os.path.realpath(str(named)) not in [os.path.realpath(x) for x in tool[2:]]
+
+
+def test_suffix_is_the_entrys_not_its_link_targets(tmp_path):
+    (tmp_path / "source").mkdir()
+    (tmp_path / "source/impl.inc").write_text("")
+    (tmp_path / "source/a.cpp").symlink_to("impl.inc")
+    db = database(tmp_path, [entry(tmp_path, "source/a.cpp", "c++ -DA -c x.cpp")])
+    assert si.compile_options(db, tmp_path, ["source"], [".cpp"])[2] == ("-DA", "x.cpp")

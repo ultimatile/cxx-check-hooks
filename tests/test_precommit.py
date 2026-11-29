@@ -13,7 +13,7 @@ import subprocess
 import sys
 
 import pytest
-from conftest import REPO, base_env, git_init, need, sh, write_files
+from conftest import REPO, base_env, commit_more, git_init, need, sh, write_files
 
 pytestmark = pytest.mark.slow
 
@@ -156,9 +156,7 @@ def test_commit_checks_the_staged_tree(consumer):
     root, env, _, _ = consumer
     assert pre_commit(root, env, "install").returncode == 0
     sub = root / "third_party/dep"
-    (sub / "include/more.hpp").write_text("#pragma once\n")
-    sh(["git", "add", "-A"], sub, env)
-    sh(["git", "commit", "-q", "-m", "more"], sub, env)
+    commit_more(sub, env)
     sh(["git", "add", "third_party/dep"], root, env)
     # An unstaged edit IWYU would reject; pre-commit sets it aside.
     with open(root / "inc/other/api.h", "a") as f:

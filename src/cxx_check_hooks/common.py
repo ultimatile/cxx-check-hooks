@@ -6,8 +6,8 @@
 # Copyright 2025 ultimatile. Licensed under the Apache License, Version 2.0.
 # Changes from upstream: every command takes its working directory explicitly
 # instead of defaulting to the script's repository, and run can also return
-# the output as bytes; the untracked-file listing finds the submodule holding
-# a directory itself; run_checked also stops, naming the command, when the
+# the output as bytes and keep stderr out of it; git keeps stderr out of what
+# it returns, where upstream merges it; the untracked-file listing finds the submodule holding a directory itself; run_checked also stops, naming the command, when the
 # command cannot be started; find_executable returns None for its caller to
 # report instead of stopping; refresh_database replaces the removal of the
 # compile database before configuring with a check that the configure
@@ -42,11 +42,12 @@ def run(
     cwd: Path,
     env: dict[str, str] | None = None,
     binary: bool = False,
+    stderr: int | None = subprocess.STDOUT,
 ) -> subprocess.CompletedProcess:
-    """args run to completion in cwd, with stderr in stdout. The output is
-    bytes with binary, and otherwise decoded as file names are, not as text,
-    which would turn a carriage return in a file name git prints into a
-    newline."""
+    """args run to completion in cwd, with stderr in stdout unless stderr, as
+    subprocess.run takes it, says otherwise. The output is bytes with binary,
+    and otherwise decoded as file names are, not as text, which would turn a
+    carriage return in a file name git prints into a newline."""
     result = subprocess.run(
         list(args),
         check=False,
@@ -54,7 +55,7 @@ def run(
         env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stderr=stderr,
     )
     if not binary:
         result.stdout = os.fsdecode(result.stdout)
@@ -67,6 +68,7 @@ def run_checked(
     shown: str | None = None,
     ok: tuple[int, ...] = (0,),
     env: dict[str, str] | None = None,
+    stderr: int | None = subprocess.STDOUT,
 ) -> subprocess.CompletedProcess:
     """run(args), stopping with its output when it exits with a code not in
     ok; shown is the command as the message names it, args joined by
@@ -74,7 +76,7 @@ def run_checked(
     if shown is None:
         shown = " ".join(args)
     try:
-        result = run(args, cwd, env)
+        result = run(args, cwd, env, stderr=stderr)
     except OSError as e:
         die(f"{shown} could not run: {e}")
     if result.returncode not in ok:
@@ -88,19 +90,18 @@ def env_without_git_locals(root: Path) -> dict[str, str]:
     some of them, such as GIT_INDEX_FILE, for its hooks. A git run for
     another repository, as in a submodule or by a CMake download, must not
     inherit them."""
-    local = set(
-        run_checked(["git", "rev-parse", "--local-env-vars"], root).stdout.split()
-    )
+    local = set(git(root, "rev-parse", "--local-env-vars").split())
     return {k: v for k, v in os.environ.items() if k not in local}
 
 
 def git(root: Path, *args: str, cwd: Path | None = None) -> str:
-    """git args, run in cwd (default: root), where root is the project's
-    repository; a run in another directory gets an environment without the
-    project's git variables."""
+    """What git args, run in cwd (default: root), where root is the project's
+    repository, prints on stdout; a run in another directory gets an
+    environment without the project's git variables. Its stderr goes to this
+    process's, so that a warning is not read as a file name."""
     where = root if cwd is None else cwd
     env = env_without_git_locals(root) if where != root else None
-    return run_checked(["git", *args], where, env=env).stdout
+    return run_checked(["git", *args], where, env=env, stderr=None).stdout
 
 
 def git_paths(
@@ -110,10 +111,12 @@ def git_paths(
 
 
 def project_root() -> Path:
-    """The git top level of the working directory, else the working
-    directory itself."""
+    """The git top level of the working directory, or the working directory
+    itself when git names none."""
     cwd = Path.cwd()
-    result = run(["git", "rev-parse", "--show-toplevel"], cwd)
+    result = run(
+        ["git", "rev-parse", "--show-toplevel"], cwd, stderr=subprocess.DEVNULL
+    )
     if result.returncode == 0 and result.stdout.strip():
         return Path(result.stdout.strip())
     return cwd

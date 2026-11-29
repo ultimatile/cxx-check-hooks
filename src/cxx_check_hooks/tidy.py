@@ -3,8 +3,8 @@
 # Copyright 2025 ultimatile. Licensed under the Apache License, Version 2.0.
 # Changes from upstream: Python in place of Bash and awk, with the original's
 # checks in the same order and the same baseline format apart from its header
-# line; the directories, the build directory, the baseline and the configure
-# hint come from .cxx-check-hooks.toml; the port adds its own stops (a
+# line; the directories, the source suffixes, the build directory, the baseline
+# and the configure hint come from .cxx-check-hooks.toml; the port adds its own stops (a
 # configured directory missing, a clang-tidy wheel without its binary); the
 # pin comes from the clang-tidy wheel installed beside this package instead of
 # .pre-commit-config.yaml, and for the
@@ -61,6 +61,7 @@ from .common import (
     die,
     find_executable,
     git,
+    git_paths,
     is_editor_file,
     project_root,
     refresh_database,
@@ -380,10 +381,23 @@ def _git_ok(root: str) -> bool:
     )
 
 
+def _git_lines(root: str, *args: str, failed: str) -> list[bytes]:
+    """The lines git, run in root, prints on stdout, the last one empty,
+    stopping with failed when git fails. Its stderr goes to this process's,
+    so that a warning is not read as a file name."""
+    result = run(["git", "-C", root, *args], Path(root), binary=True, stderr=None)
+    if result.returncode != 0:
+        die(failed)
+    return result.stdout.split(b"\n")
+
+
 def _walk_files(start: str, follow: bool) -> list[str]:
     """The regular files under start, spelled from start as find spells them;
     with follow, through symbolic links, passing over a directory that is
-    one of its own ancestors on the walk, as macOS's find -L does."""
+    one of its own ancestors on the walk, as macOS's find -L does; without
+    it, nothing under a start that is itself a symbolic link."""
+    if not follow and os.path.islink(start):
+        return []
     out = []
     # For each directory still to be walked, the (st_dev, st_ino) of its
     # ancestors on the walk.
@@ -417,11 +431,10 @@ def _walk_files(start: str, follow: bool) -> list[str]:
 def _scanned_files(
     root: str, build: str, dirs, config: TidyConfig, strict: bool = True
 ) -> tuple[list[str], list[str]]:
-    """The files the NOLINT scan reads, each path spelling once but for a
-    filled-in header, listed once per template-dirs entry that holds its
-    template, and the filled-in headers among them. Every file, whatever its extension, since
-    clang-tidy reads any file a source includes, except editor and Finder
-    files. The header CMake fills in from each template <dir>/<path>.in,
+    """The files the NOLINT scan reads, each path spelling once, and the
+    filled-in headers. Every file, whatever its extension, since clang-tidy
+    reads any file a source includes, except editor and Finder files. The
+    header CMake fills in from each template <dir>/<path>.in,
     <build>/<dir>/<path>, is scanned too, so that a directive in a template
     is keyed by the code it covers once filled in. Without strict, as for
     the checks that run before the NOLINT scan, a template without its
@@ -450,8 +463,9 @@ def _scanned_files(
                     f"name a template under {d}/ <its output>.in, and fill it in with configure_file()",
                 )
             generated.append(out)
-    files = [p for p in spelled if not is_editor_file(p)]
-    return files + [g for g in generated if g not in spelled], generated
+    # Overlapping template-dirs reach one filled-in header more than once.
+    paths = dict.fromkeys([*spelled, *generated])
+    return [p for p in paths if not is_editor_file(p)], generated
 
 
 def _unvouched(root: str, scanned: list[str], generated: list[str]) -> list[str]:
@@ -459,9 +473,7 @@ def _unvouched(root: str, scanned: list[str], generated: list[str]) -> list[str]
     the resolved path of a regular file git tracks, as a file reached through
     a directory symbolic link can be."""
     tracked = set()
-    for p in git(Path(root), "ls-files", "-z", "--recurse-submodules").split("\0"):
-        if not p:
-            continue
+    for p in git_paths(Path(root), "ls-files", "--recurse-submodules"):
         full = os.path.join(root, p)
         if os.path.lexists(full) and not os.path.islink(full):
             tracked.add(os.path.realpath(full))
@@ -543,44 +555,26 @@ def _analyze(
     # tree must be HEAD, the commit a push sends; pre-commit has set unstaged
     # changes to tracked files aside by then.
     if os.environ.get("PRE_COMMIT") == "1":
-        status = run(
-            [
-                "git",
-                "-C",
-                root,
-                "status",
-                "--porcelain",
-                "--untracked-files=all",
-                "--ignore-submodules=untracked",
-            ],
-            Path(root),
-            binary=True,
+        unknown = "so whether the working tree is HEAD cannot be checked"
+        status = _git_lines(
+            root,
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignore-submodules=untracked",
+            failed=f"git status failed, {unknown}",
         )
-        if status.returncode != 0:
-            die(
-                "git status failed, so whether the working tree is HEAD cannot be checked"
-            )
-        ignored = run(
-            [
-                "git",
-                "-C",
-                root,
-                "ls-files",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "--",
-                *guarded,
-            ],
-            Path(root),
-            binary=True,
+        ignored = _git_lines(
+            root,
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--",
+            *guarded,
+            failed=f"git ls-files failed, {unknown}",
         )
-        if ignored.returncode != 0:
-            die(
-                "git ls-files failed, so whether the working tree is HEAD cannot be checked"
-            )
-        lines = status.stdout.split(b"\n")
-        lines += [b"!! " + x for x in ignored.stdout.split(b"\n") if x]
+        lines = status + [b"!! " + x for x in ignored if x]
         dirty = [x for x in tt.drop_editor_files(lines, status=True) if x]
         if _git_ok(root):
             # Leave out the untracked and ignored files git has listed; a
@@ -604,12 +598,15 @@ def _analyze(
     # and Finder files, so a baseline written with files git does not track
     # holds entries nobody else reproduces.
     if mode == "update" and _git_ok(root):
-        found = run(
-            ["git", "-C", root, "ls-files", "--others", "--", *guarded],
-            Path(root),
-            binary=True,
-        ).stdout
-        listed = [os.fsdecode(x) for x in tt.drop_editor_files(found.split(b"\n")) if x]
+        found = _git_lines(
+            root,
+            "ls-files",
+            "--others",
+            "--",
+            *guarded,
+            failed="git ls-files failed, so whether git tracks every file the analysis reads cannot be checked",
+        )
+        listed = [os.fsdecode(x) for x in tt.drop_editor_files(found) if x]
         listed += [
             p
             for p in _unvouched(

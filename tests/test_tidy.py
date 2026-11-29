@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from conftest import (
     BIN,
+    fake_git,
     git_init,
     need,
     sh,
@@ -187,22 +188,38 @@ def test_absolute_console_script_without_path(built):
     assert r.returncode == 0, r.stderr.decode()
 
 
-def test_pre_push_without_to_ref(built, monkeypatch, capsys):
-    p = built
-    git_init(p.root, p.env)
-    monkeypatch.setattr(tidy, "_wheel", lambda: None)
-    code, err = in_process(
+def as_hook(p, monkeypatch, capsys, **env):
+    """Runs the port in count mode with PRE_COMMIT set and env added."""
+    return in_process(
         p,
         monkeypatch,
         capsys,
         "--baseline",
         str(p.tmp / "x.txt"),
-        env={
-            "PRE_COMMIT": "1",
-            "PRE_COMMIT_REMOTE_NAME": "origin",
-            "PATH": WITH_BIN,
-        },
+        env={"PRE_COMMIT": "1", "PATH": WITH_BIN, **env},
     )
+
+
+@pytest.mark.parametrize(
+    "pattern, says",
+    [("status --porcelain", "git status failed"), ("--ignored", "git ls-files failed")],
+)
+def test_failing_git_stops_the_clean_tree_check(
+    built, monkeypatch, capsys, pattern, says
+):
+    p = built
+    (p.root / ".gitignore").write_text("build/\n")
+    git_init(p.root, p.env)
+    env = fake_git(p, f'case "$*" in *"{pattern}"*) exit 3;; esac')
+    code, err = as_hook(p, monkeypatch, capsys, PATH=env["PATH"])
+    assert code == 1 and says in err
+
+
+def test_pre_push_without_to_ref(built, monkeypatch, capsys):
+    p = built
+    git_init(p.root, p.env)
+    monkeypatch.setattr(tidy, "_wheel", lambda: None)
+    code, err = as_hook(p, monkeypatch, capsys, PRE_COMMIT_REMOTE_NAME="origin")
     assert code == 1 and "pre-commit did not say which commit is pushed" in err
 
 
@@ -211,18 +228,12 @@ def test_pre_push_with_another_ref(built, monkeypatch, capsys):
     (p.root / ".gitignore").write_text("build/\n")
     git_init(p.root, p.env)
     sh(["git", "commit", "-q", "--allow-empty", "-m", "second"], p.root, p.env)
-    code, err = in_process(
+    code, err = as_hook(
         p,
         monkeypatch,
         capsys,
-        "--baseline",
-        str(p.tmp / "x.txt"),
-        env={
-            "PRE_COMMIT": "1",
-            "PRE_COMMIT_REMOTE_NAME": "origin",
-            "PRE_COMMIT_TO_REF": "HEAD~1",
-            "PATH": WITH_BIN,
-        },
+        PRE_COMMIT_REMOTE_NAME="origin",
+        PRE_COMMIT_TO_REF="HEAD~1",
     )
     assert code == 1 and "is not HEAD" in err
 
@@ -234,14 +245,7 @@ def test_clean_tree_check(built, monkeypatch, capsys):
     (p.root / "include/fixture/ignored.log").write_text("")
     (p.root / "include/fixture/x.swp").write_text("")
     (p.root / "include/fixture/new.hpp").write_text("")
-    code, err = in_process(
-        p,
-        monkeypatch,
-        capsys,
-        "--baseline",
-        str(p.tmp / "x.txt"),
-        env={"PRE_COMMIT": "1", "PATH": WITH_BIN},
-    )
+    code, err = as_hook(p, monkeypatch, capsys)
     assert code == 1 and "the working tree differs from HEAD" in err
     assert "!! include/fixture/ignored.log" in err and "x.swp" not in err
     # A file git names without quotes once, as git lists it.
@@ -424,14 +428,7 @@ def test_clean_tree_check_sees_through_a_directory_link(built, monkeypatch, caps
     os.symlink(outside, p.root / "include/fixture/link")
     (p.root / ".gitignore").write_text("build/\n")
     git_init(p.root, p.env)
-    code, err = in_process(
-        p,
-        monkeypatch,
-        capsys,
-        "--baseline",
-        str(p.tmp / "x.txt"),
-        env={"PRE_COMMIT": "1", "PATH": WITH_BIN},
-    )
+    code, err = as_hook(p, monkeypatch, capsys)
     assert code == 1 and "the working tree differs from HEAD" in err
     assert "?? include/fixture/link/u.hpp" in err
 
@@ -446,3 +443,28 @@ def test_check_differs_with_the_configured_baseline(built):
     assert "+1\twarning\tsource/c.cpp\tmodernize-use-nullptr" in err
     assert "If the change is intended, rewrite the baseline and commit it;" in err
     assert "cxx-check-tidy-baseline --update" in err
+
+
+def test_overlapping_template_dirs_scan_each_header_once(project):
+    need("cmake", "ninja", "clang-tidy-wheel")
+    p = project("tidy/basic")
+    p.write(
+        {
+            "include/fixture/tmpl.hpp.in": "#pragma once\ninline int tmpl() { return 1; }  // NOLINT(readability-magic-numbers): templated\n"
+        }
+    )
+    p.configure()
+    r = p.port_tidy("--update", "--baseline", p.tmp / "one.txt")
+    assert r.returncode == 0, r.stderr.decode()
+    toml = p.root / ".cxx-check-hooks.toml"
+    text = toml.read_text()
+    assert 'template-dirs = ["include"]' in text
+    toml.write_text(
+        text.replace(
+            'template-dirs = ["include"]',
+            'template-dirs = ["include", "include/fixture"]',
+        )
+    )
+    r = p.port_tidy("--update", "--baseline", p.tmp / "two.txt")
+    assert r.returncode == 0, r.stderr.decode()
+    assert (p.tmp / "one.txt").read_bytes() == (p.tmp / "two.txt").read_bytes()

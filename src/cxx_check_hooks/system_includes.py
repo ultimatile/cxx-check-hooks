@@ -54,11 +54,16 @@ def _dropped(arg: str, directory: str, source: str) -> bool:
 
 
 def selected(
-    file: str, root: Path, source_dirs: Iterable[str], suffixes: Sequence[str]
+    name: str,
+    file: str,
+    root: Path,
+    source_dirs: Iterable[str],
+    suffixes: Sequence[str],
 ) -> bool:
-    """Whether the canonical path file lies under one of source_dirs of root
-    and ends with one of suffixes."""
-    if not file.endswith(tuple(suffixes)):
+    """Whether name, a database entry's file as it is spelled there, ends with
+    one of suffixes, and file, its canonical path, lies under one of
+    source_dirs of root."""
+    if not name.endswith(tuple(suffixes)):
         return False
     return any(
         file.startswith(os.path.realpath(Path(root) / d) + os.sep) for d in source_dirs
@@ -77,7 +82,7 @@ def compile_options(
     for entry in json.loads(Path(database).read_text()):
         directory = entry["directory"]
         file = resolve(directory, entry["file"])
-        if not selected(file, root, source_dirs, suffixes):
+        if not selected(entry["file"], file, root, source_dirs, suffixes):
             continue
         args = (
             entry["arguments"]

@@ -17,6 +17,7 @@ import pytest
 from conftest import (
     body,
     diagnostics,
+    fake_git,
     git_init,
     need,
     sh,
@@ -25,6 +26,15 @@ from conftest import (
 )
 
 pytestmark = pytest.mark.usefixtures("tools")
+
+
+@pytest.fixture
+def committed(project):
+    """The tidy/basic fixture, committed and then configured."""
+    p = project("tidy/basic")
+    git_init(p.root, p.env)
+    p.configure()
+    return p
 
 
 @pytest.fixture
@@ -138,10 +148,8 @@ def test_check_after_option_change(built):
     assert diagnostics(q.stderr) == diagnostics(o.stderr)
 
 
-def test_update_refuses_untracked_source(project):
-    p = project("tidy/basic")
-    git_init(p.root, p.env)
-    p.configure()
+def test_update_refuses_untracked_source(committed):
+    p = committed
     p.write({"source/stray.cpp": "int stray() { return 0; }\n"})
     assert_both_stop(
         p,
@@ -671,9 +679,44 @@ def test_build_from_another_tree_stops(project, tmp_path):
     assert q.returncode != 0 and b"was configured from" in q.stderr, q.stderr.decode()
 
 
-def test_update_drops_a_quoted_editor_file(project):
-    p = project("tidy/basic")
-    git_init(p.root, p.env)
-    p.configure()
+def test_update_drops_a_quoted_editor_file(committed):
+    p = committed
     p.write({"include/fixture/ü.h~": "", "source/é.swp": ""})
     assert_same_update(p)
+
+
+def test_editor_named_filled_in_header_is_not_scanned(project):
+    p = project("tidy/basic")
+    nolint = "inline int s() { return 6; }  // NOLINT(readability-magic-numbers): s\n"
+    p.write(
+        {
+            "include/fixture/s.swp.in": nolint,
+            "extra.cmake": "configure_file(include/fixture/s.swp.in ${CMAKE_BINARY_DIR}/include/fixture/s.swp)\n",
+        }
+    )
+    p.configure()
+    assert b"fixture/s.swp\t" not in assert_same_update(p)
+
+
+def test_source_directory_that_is_a_link(project):
+    # The source count does not descend through the link, so an unbuilt file
+    # behind it stops neither.
+    p = project("tidy/basic")
+    (p.root / "source").rename(p.root / "real")
+    os.symlink("real", p.root / "source")
+    p.write({"real/sub/unbuilt.cpp": "int unbuilt() { return 0; }\n"})
+    p.configure()
+    assert_same_update(p)
+
+
+def test_git_warning_on_stderr_is_not_a_file(committed):
+    p = committed
+    assert_same_update(p, env=fake_git(p, "echo 'warning: from git' >&2"))
+
+
+def test_failing_untracked_listing_stops_update(committed):
+    p = committed
+    env = fake_git(p, 'case "$*" in *"ls-files --others"*) exit 3;; esac')
+    o, q = update_both(p, env=env)
+    assert o.returncode != 0 and not (p.tmp / "oracle.txt").exists()
+    assert q.returncode != 0 and not (p.tmp / "port.txt").exists()
