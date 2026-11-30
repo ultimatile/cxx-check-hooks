@@ -1,0 +1,39 @@
+"""The test harness's own guards: the staged oracle copy, and skips that CI
+turns into failures."""
+
+from __future__ import annotations
+
+import pytest
+from conftest import GNU_FIND_SUBSTITUTION, ORACLE, need, stage_tidy_count
+
+
+def test_staged_copy_differs_only_by_the_substitution(tmp_path):
+    out = tmp_path / "tidy-count.sh"
+    stage_tidy_count(ORACLE / "tidy-count.sh", out)
+    old, new = GNU_FIND_SUBSTITUTION
+    original = (ORACLE / "tidy-count.sh").read_text()
+    assert out.read_text() == original.replace(old, new)
+    assert out.read_text().count(new) == 1 and old not in out.read_text()
+
+
+@pytest.mark.parametrize("times", [0, 2])
+def test_substitution_must_apply_once(tmp_path, times):
+    old, _ = GNU_FIND_SUBSTITUTION
+    src = tmp_path / "src.sh"
+    src.write_text("echo\n" + (old + "\n") * times)
+    with pytest.raises(
+        AssertionError, match="cannot be made to run under GNU findutils"
+    ):
+        stage_tidy_count(src, tmp_path / "out.sh")
+
+
+def test_missing_tool_skips(monkeypatch):
+    monkeypatch.delenv("CXX_CHECK_HOOKS_REQUIRE_TOOLS", raising=False)
+    with pytest.raises(pytest.skip.Exception, match="no-such-tool-xyz is not on PATH"):
+        need("no-such-tool-xyz")
+
+
+def test_missing_tool_fails_when_required(monkeypatch):
+    monkeypatch.setenv("CXX_CHECK_HOOKS_REQUIRE_TOOLS", "1")
+    with pytest.raises(pytest.fail.Exception, match="no-such-tool-xyz is not on PATH"):
+        need("no-such-tool-xyz")

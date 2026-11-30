@@ -1,0 +1,23 @@
+# Runs include-what-you-use on every header the configuration selects, whatever
+# files the commit changes: a change outside the headers, such as to the build
+# or a submodule, can change the results too.
+- id: iwyu
+  name: include-what-you-use
+  entry: cxx-check-iwyu
+  language: python
+  pass_filenames: false
+  always_run: true
+  stages: [pre-commit, pre-merge-commit, manual]
+# Compares clang-tidy's results with the committed baseline. The requirement
+# pins clang-tidy, and the script takes the pin from the wheel installed here; a
+# project that names another clang-tidy==<version> in its own
+# additional_dependencies replaces this list. env -u keeps an exported
+# CLANG_TIDY from replacing the pinned clang-tidy.
+- id: clang-tidy-baseline
+  name: clang-tidy baseline
+  entry: env -u CLANG_TIDY cxx-check-tidy-baseline --check
+  language: python
+  additional_dependencies: ["clang-tidy==23.1.4"]
+  pass_filenames: false
+  always_run: true
+  stages: [pre-push, manual]

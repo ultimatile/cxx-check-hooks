@@ -1,0 +1,3 @@
+Checks: '-*,modernize-use-nullptr,readability-magic-numbers,readability-braces-around-statements'
+HeaderFilterRegex: '.*/include/.*'
+WarningsAsErrors: ''

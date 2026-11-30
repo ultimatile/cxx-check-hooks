@@ -1,0 +1,3 @@
+#pragma once
+#define FIXTURE_VERSION "@PROJECT_VERSION@"
+inline int config_limit() { return 4096; }
