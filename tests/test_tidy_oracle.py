@@ -19,6 +19,7 @@ from conftest import (
     body,
     diagnostics,
     fake_git,
+    first_on_path,
     git_init,
     need,
     needs_permissions,
@@ -834,8 +835,7 @@ def test_another_environments_py_runner(built):
         f'#!/bin/sh\nexec {sys.executable} {home}/run-clang-tidy.py "$@"\n',
     )
     assert_same_update(p, env=dict(p.env, CLANG_TIDY=str(d / "clang-tidy")))
-    first = dict(p.env, PATH=f"{d}{os.pathsep}{p.env['PATH']}")
-    assert_same_update(p, env=first)
+    assert_same_update(p, env=first_on_path(p.env, d))
 
 
 def submodule_of(p, name, files):

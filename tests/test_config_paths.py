@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 
 import pytest
@@ -16,6 +17,7 @@ from conftest import (
     write_files,
 )
 
+from cxx_check_hooks import common
 from cxx_check_hooks import config as c
 
 
@@ -182,6 +184,164 @@ def test_mapping_files_entry_that_is_a_directory(repo, capsys):
     assert "`mapping-files` entry include is not a file" in err
 
 
+def track(repo, *files):
+    sh(["git", "add", *files], repo, dict(os.environ))
+
+
+def check_mappings(repo, *entries, **kw):
+    c.check_iwyu_paths(iwyu(mapping_files=entries, **kw), repo)
+
+
+def stops_on(capsys, repo, *entries, **kw):
+    return stops(capsys, check_mappings, repo, *entries, **kw)
+
+
+def test_untracked_mapping_file(repo, capsys):
+    (repo / "u.imp").write_text("[]")
+    err = stops_on(capsys, repo, "map.imp", "u.imp")
+    assert "`mapping-files` entry u.imp needs u.imp, which git does not track" in err
+
+
+def test_mapping_file_compared_by_its_whole_name(repo, capsys):
+    (repo / "m1.imp").write_text("[]")
+    track(repo, "m1.imp")
+    (repo / "m[1].imp").write_text("[]")
+    check_mappings(repo, "m1.imp")
+    assert "needs m[1].imp, which git does not track" in stops_on(
+        capsys, repo, "m[1].imp"
+    )
+
+
+def test_mapping_file_in_place_of_a_tracked_directory(repo, capsys):
+    shutil.rmtree(repo / "source")
+    (repo / "source").write_text("[]")
+    err = stops_on(capsys, repo, "source", sources=())
+    assert "needs source, which git does not track" in err
+
+
+def test_mapping_file_through_links(repo, capsys):
+    os.symlink("map.imp", repo / "one.imp")
+    os.symlink("one.imp", repo / "two.imp")
+    track(repo, "two.imp")
+    assert "needs one.imp, which git does not track" in stops_on(
+        capsys, repo, "two.imp"
+    )
+    track(repo, "one.imp")
+    check_mappings(repo, "two.imp")
+
+
+def test_mapping_file_through_directory_links(repo, capsys):
+    write_files(repo, {"real/d2/m.imp": "[]"})
+    os.symlink("d2", repo / "real/l2")
+    os.symlink("real", repo / "l1")
+    track(repo, "real/d2", "l1")
+    assert "needs real/l2, which git does not track" in stops_on(
+        capsys, repo, "l1/l2/m.imp"
+    )
+    track(repo, "real/l2")
+    check_mappings(repo, "l1/l2/m.imp")
+
+
+def test_mapping_file_by_a_link_to_the_project(repo):
+    os.symlink(repo, repo.parent / "co")
+    path = str(repo.parent / "co/include/../map.imp")
+    c.check_mapping_file(iwyu(), repo, path, "x")
+
+
+def test_mapping_file_outside_the_project(repo, capsys):
+    (repo.parent / "o.imp").write_text("[]")
+    os.symlink(repo.parent / "o.imp", repo / "o.imp")
+    track(repo, "o.imp")
+    err = stops_on(capsys, repo, "o.imp")
+    assert "o.imp, outside the project" in err
+
+
+def test_mapping_file_in_a_submodule(repo, capsys):
+    write_files(repo / "external/dep", {"t.imp": "[]", "u.imp": "[]"})
+    track(repo / "external/dep", "t.imp")
+    check_mappings(repo, "external/dep/t.imp")
+    assert "needs external/dep/u.imp, which git does not track" in stops_on(
+        capsys, repo, "external/dep/u.imp"
+    )
+    err = stops_on(capsys, repo, "external/dep/t.imp", submodules=())
+    assert (
+        "external/dep/t.imp lies in the submodule external/dep, which `submodules` does not list"
+        in err
+    )
+
+
+def test_mapping_file_in_a_submodule_of_a_submodule(nested, capsys):
+    third = nested / "external/dep/third"
+    (third / "t.imp").write_text("[]")
+    track(third, "t.imp")
+    err = stops_on(capsys, nested, "external/dep/third/t.imp")
+    assert "a submodule of a submodule cannot" in err
+
+
+@needs_permissions
+def test_mapping_file_below_a_directory_that_cannot_be_searched(repo, capsys):
+    write_files(repo, {"closed/m.imp": "[]"})
+    track(repo, "closed")
+    with permissions(repo / "closed", 0):
+        err = stops_on(capsys, repo, "closed/m.imp")
+    assert "`mapping-files` entry closed/m.imp: cannot read" in err
+    assert "Permission denied" in err
+
+
+@pytest.mark.parametrize("entry", ["a\0.imp", "a\0/m.imp"])
+def test_mapping_file_entry_with_a_nul(repo, capsys, entry):
+    err = stops_on(capsys, repo, entry)
+    assert "`mapping-files` entry a" in err and "cannot read" in err
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="git composes names on macOS")
+def test_mapping_file_decomposed_on_disk(repo):
+    (repo / f"{NFD}.imp").write_text("[]")
+    track(repo, f"{NFD}.imp")
+    assert f"{NFD}.imp" in os.listdir(repo)
+    check_mappings(repo, f"{NFD}.imp")
+
+
+def test_mapping_files_after_the_submodules(repo, capsys):
+    # A mistyped submodule is reported as such, not as one to be listed.
+    write_files(repo / "external/dep", {"t.imp": "[]"})
+    track(repo / "external/dep", "t.imp")
+    err = stops_on(capsys, repo, "external/dep/t.imp", submodules=("external/de",))
+    assert "`submodules` entry external/de does not exist" in err
+
+
+def test_map_headers_dir_in_a_submodule_not_listed(repo, capsys):
+    m = (c.MapHeaders("external/dep/include", ".hpp", "<d.hpp>"),)
+    check_mappings(repo, map_headers=m)
+    err = stops_on(capsys, repo, map_headers=m, submodules=())
+    assert (
+        "`map-headers dir` entry external/dep/include lies in the submodule external/dep, which `submodules` does not list"
+        in err
+    )
+    check_mappings(
+        repo, map_headers=(c.MapHeaders("include", ".h", "<d>"),), submodules=()
+    )
+
+
+def test_is_tracked(nested):
+    os.symlink("gone", nested / "link")
+    track(nested, "link")
+    (nested / "u").write_text("")
+    for path, tracked in (
+        ("map.imp", True),
+        ("link", True),
+        ("u", False),
+        ("include", False),
+        ("external/dep/include/d.hpp", True),
+        ("external/dep", False),
+        ("external/dep/third/include/i.hpp", False),
+    ):
+        assert common.is_tracked(nested, path) == tracked, path
+    env = dict(os.environ)
+    sh(["git", "submodule", "deinit", "-q", "-f", "external/dep"], nested, env)
+    assert not common.is_tracked(nested, "external/dep/include/d.hpp")
+
+
 def test_mistyped_submodule(repo, capsys):
     err = stops(capsys, c.check_iwyu_paths, iwyu(submodules=("external/depp",)), repo)
     assert "`submodules` entry external/depp does not exist" in err
@@ -192,6 +352,7 @@ MISSPELLED = [
     ("sources", {"sources": ("sourcE",)}, "source"),
     ("untracked", {"untracked": ("external/DEP/include",)}, "dep"),
     ("submodules", {"submodules": ("External/dep",)}, "external"),
+    ("mapping-files", {"mapping_files": ("Map.imp",)}, "map.imp"),
     (
         "map-headers dir",
         {"map_headers": (c.MapHeaders("external/dep/Include", ".hpp", "<d.hpp>"),)},

@@ -9,17 +9,20 @@
 # where a project needs it, by its own configure commands; a version mismatch
 # is reported on every run that checks headers; a line git prints on stderr
 # while listing untracked files also stops the check; an include-what-you-use
-# that cannot be started stops it with a message.
+# that cannot be started stops it with a message; an error IWYU reports on a
+# mapping, for a header that passes, fails the check, a header run that a
+# signal ended is said to be one, and a run on an empty file, before the
+# headers, finds the mapping files IWYU reads, which git must track.
 """Check a project's headers with include-what-you-use (IWYU).
 
 Usage: cxx-check-iwyu [--config FILE]
 
 Runs IWYU on every file git tracks under the configured `headers`
 directories that the working tree holds, each as its own main file, and
-exits nonzero when IWYU asks any of them to add or remove an include, or
-cannot parse one. The configuration is the [iwyu] table of
-.cxx-check-hooks.toml at the project's git top level, or the file --config
-names.
+exits nonzero when IWYU asks any of them to add or remove an include, cannot
+parse one, or reports an error on a mapping it is given. The configuration is
+the [iwyu] table of .cxx-check-hooks.toml at the project's git top level, or
+the file --config names.
 
 The compile options come from a build the configure commands write, on
 every run. The selected sources must all compile with one set of options,
@@ -33,15 +36,19 @@ stops when a file under an `untracked` directory is not tracked, editor and
 Finder files (*~, *.swp, *.swo, #*#, .#*, .DS_Store) aside, when git warns
 while listing one, as of a directory it cannot read, when a
 configured submodule is checked out at a commit other than the one the index
-records or has edited files, or when a sparse checkout leaves out a header.
+records or has edited files, when a sparse checkout leaves out a header, when
+git does not track a mapping file of `mapping-files` or, where there is a
+header to check, one it refers to.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tempfile
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -57,9 +64,10 @@ from .common import (
     run_checked,
     run_started,
     split_submodule,
+    submodule_dir,
     untracked,
 )
-from .config import IwyuConfig, check_iwyu_paths, load_iwyu
+from .config import IwyuConfig, check_iwyu_paths, check_mapping_file, load_iwyu
 from .system_includes import compile_options, system_includes, without_isystem
 
 
@@ -123,8 +131,7 @@ def mapping_entries(config: IwyuConfig, root: Path) -> list:
     entries = []
     for m in config.map_headers:
         sub, under = split_submodule(root, m.dir)
-        where = None if sub is None else root / sub
-        listed = git_paths(root, "ls-files", "--", under, cwd=where)
+        listed = git_paths(root, "ls-files", "--", under, cwd=submodule_dir(root, sub))
         own = m.to.strip('<>"')
         found = 0
         for p in listed:
@@ -141,6 +148,33 @@ def mapping_entries(config: IwyuConfig, root: Path) -> list:
                 "check the entry, and that a submodule holding it is checked out",
             )
     return entries
+
+
+def mapping_files_read(command: Sequence[str], directory: Path) -> list[str]:
+    """The mapping files that command, a run of IWYU that says which it reads,
+    reads, each once. PWD is kept from it: where it names the directory, IWYU
+    would name the files by its spelling, which can be another than the
+    disk's."""
+    env = {k: v for k, v in os.environ.items() if k != "PWD"}
+    output = run(command, directory, env).stdout
+    found = re.findall(r"^Adding mappings from file '(.*)'\.$", output, re.MULTILINE)
+    return list(dict.fromkeys(found))
+
+
+# How the line begins that IWYU prints for a mapping file it cannot open, and for
+# one whose content it cannot use, which names the file, line and column, or
+# <unknown>:0. It then goes on, and its exit status is that of the header.
+MAPPING_ERROR = re.compile(r"Cannot open mapping file '|.+:[0-9]+: error: ")
+
+
+def mapping_errors(output: str) -> list[str]:
+    """The lines of the output of an IWYU run that exits 0 which report an
+    error on a mapping, printable where they hold bytes that are not text."""
+    return [
+        line.encode(errors="backslashreplace").decode()
+        for line in output.split("\n")
+        if MAPPING_ERROR.match(line)
+    ]
 
 
 def report(output: str) -> str:
@@ -202,21 +236,18 @@ def main(argv: list[str] | None = None) -> int:
     ]
     version = iwyu_version(iwyu)
     with tempfile.TemporaryDirectory() as tmp:
-        flags = []
+        mapping = Path(tmp) / "mapping.imp"
+        mappings = []
         if entries:
-            mapping = Path(tmp) / "mapping.imp"
             mapping.write_text(json.dumps(entries, indent=1))
-            flags += ["-Xiwyu", f"--mapping_file={mapping}"]
+            mappings += ["-Xiwyu", f"--mapping_file={mapping}"]
         for f in config.mapping_files:
-            flags += ["-Xiwyu", f"--mapping_file={(root / f).resolve()}"]
-        for arg in config.iwyu_args:
-            flags += ["-Xiwyu", arg]
-        flags += ["-Xiwyu", "--error"]
+            mappings += ["-Xiwyu", f"--mapping_file={(root / f).resolve()}"]
 
-        def check(header: str):
+        def command(args: Sequence[str], file: Path) -> list[str]:
             # -x c++-header, not c++: under -x c++, clang ignores #pragma once
             # in the main file, so an include cycle would parse it twice.
-            cmd = [
+            return [
                 iwyu,
                 *without_isystem(options),
                 *system,
@@ -224,10 +255,26 @@ def main(argv: list[str] | None = None) -> int:
                 "-x",
                 "c++-header",
                 "-fsyntax-only",
-                *flags,
-                str(root / header),
+                *mappings,
+                *(x for arg in args for x in ("-Xiwyu", arg)),
+                str(file),
             ]
-            return header, run(cmd, Path(directory))
+
+        if config.mapping_files and headers:
+            empty = Path(tmp) / "empty.h"
+            empty.write_text("")
+            # -n leaves out IWYU's own mappings, a conflict with which would
+            # end this run before it has read every file.
+            listing = command(["-n", "--verbose=5"], empty)
+            for f in mapping_files_read(listing, Path(directory)):
+                if f != str(mapping):
+                    check_mapping_file(
+                        config, root, f, f"the mapping file {f}, which IWYU reads,"
+                    )
+
+        def check(header: str):
+            args = [*config.iwyu_args, "--error"]
+            return header, run(command(args, root / header), Path(directory))
 
         with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
             results = list(pool.map(check, headers))
@@ -239,16 +286,32 @@ def main(argv: list[str] | None = None) -> int:
     )
     failed = [(h, r) for h, r in results if r.returncode != 0]
     for header, result in failed:
-        print(f"== {header}\n{report(result.stdout)}\n")
-    if not failed:
+        print(f"== {header}\n{report(result.stdout)}")
+        if result.returncode < 0:
+            print(
+                f"signal {-result.returncode} ended IWYU; a mapping file that refers back to itself,"
+                " or mappings that give one header two visibilities, end it so"
+            )
+        print()
+    errors = [
+        e for _, r in results if r.returncode == 0 for e in mapping_errors(r.stdout)
+    ]
+    if not failed and not errors:
         print(f"include-what-you-use: {len(headers)} headers checked")
         if mismatch:
             print(f"warning: {mismatch}")
         return 0
-    print(
-        f"include-what-you-use {version}: {len(failed)} of {len(headers)} headers failed,"
-        f" with the options and standard library of {compiler}"
-    )
+    if errors:
+        print(
+            "IWYU reports errors on the mappings, and went on without what it could not use:"
+        )
+        for e in dict.fromkeys(errors):
+            print(f"  {e}")
+    if failed:
+        print(
+            f"include-what-you-use {version}: {len(failed)} of {len(headers)} headers failed,"
+            f" with the options and standard library of {compiler}"
+        )
     if mismatch:
         print(mismatch)
     return 1

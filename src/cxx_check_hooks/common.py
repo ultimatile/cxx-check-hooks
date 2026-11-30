@@ -10,11 +10,11 @@
 # it returns, where upstream merges it; the untracked-file listing finds the
 # submodule holding a directory itself and lists the lines git prints on
 # stderr as entries of their own; run_checked also stops, naming the command,
-# when the command cannot be started; project_root and the filter that takes
-# git's repository variables out of an environment are new; find_executable
-# returns None for its caller to report instead of stopping; refresh_database
-# replaces the removal of the compile database before configuring with a check
-# that the configure rewrote it.
+# when the command cannot be started; project_root, submodule_dir, is_tracked
+# and the filter that takes git's repository variables out of an environment
+# are new; find_executable returns None for its caller to report instead of
+# stopping; refresh_database replaces the removal of the compile database
+# before configuring with a check that the configure rewrote it.
 """Helpers shared by the include-what-you-use and clang-tidy baseline hooks."""
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ import os
 import shutil
 import subprocess
 import sys
+import unicodedata
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import NoReturn
@@ -214,6 +215,28 @@ def split_submodule(root: Path, path: str) -> tuple[str | None, str]:
     return sub, path if sub is None else os.path.relpath(path, sub)
 
 
+def submodule_dir(root: Path, sub: str | None) -> Path | None:
+    """The working directory of a git run in sub, a submodule of root, as git
+    and git_paths take it: None, for root, when sub is None."""
+    return None if sub is None else root / sub
+
+
+def is_tracked(root: Path, path: str) -> bool:
+    """Whether git tracks path, relative to root, in the project or in the
+    submodule that holds it. The names are compared whole, as a pathspec
+    would also select others. On macOS git lists a name that is decomposed on
+    disk in its composed form, so they are compared composed there."""
+    sub, inner = split_submodule(root, path)
+
+    def form(name: str) -> str:
+        if sys.platform != "darwin":
+            return name
+        return unicodedata.normalize("NFC", name)
+
+    listed = git_paths(root, "ls-files", cwd=submodule_dir(root, sub))
+    return form(inner) in map(form, listed)
+
+
 def untracked(root: Path, directory: str) -> list[str]:
     """Files under directory, relative to root, that git does not track,
     ignored ones included, editor and Finder files aside. A directory inside
@@ -224,7 +247,7 @@ def untracked(root: Path, directory: str) -> list[str]:
     result = _git(
         root,
         ["ls-files", "-z", "--others", "--", inner],
-        None if sub is None else root / sub,
+        submodule_dir(root, sub),
         subprocess.PIPE,
     )
     prefix = "" if sub is None else f"{sub}/"

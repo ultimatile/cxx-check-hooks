@@ -13,6 +13,7 @@ from conftest import (
     ORACLE,
     commit_more,
     fake_git,
+    first_on_path,
     git_init,
     need,
     needs_permissions,
@@ -43,6 +44,17 @@ def tree(project):
         shutil.copy2(ORACLE / f, p.root / "scripts" / f)
     p.cytnx = cytnx
     return p
+
+
+# A header that passes but for dep.imp, which maps what it includes.
+THING = {
+    "include/tcapi/thing.h": '#pragma once\n#include "dep/private.hpp"\n\ninline int y(const Thing& t) { return t.y; }\n'
+}
+DEP = '[{"include": ["\\"dep/private.hpp\\"", "private", "<dep/public.hpp>", "public"]}]\n'
+
+
+def ref(name):
+    return json.dumps([{"ref": name}])
 
 
 def oracle(p):
@@ -140,17 +152,9 @@ def test_generated_mapping_decides_the_verdict(tree):
 
 
 def test_mapping_file_decides_the_verdict(tree):
-    commit(
-        tree,
-        {
-            "include/tcapi/thing.h": '#pragma once\n#include "dep/private.hpp"\n\ninline int y(const Thing& t) { return t.y; }\n'
-        },
-    )
+    commit(tree, THING)
     assert tree.port_iwyu().returncode == 0
-    q = with_config(
-        tree, 'mapping-files = ["iwyu.imp"]', 'mapping-files = ["iwyu.imp", "dep.imp"]'
-    )
-    assert q.returncode == 1 and b"dep/public.hpp" in q.stdout
+    decided(with_mappings(tree, "iwyu.imp", "dep.imp"))
 
 
 def test_no_std_option(tree):
@@ -228,6 +232,328 @@ def with_config(tree, old: str, new: str):
     return tree.port_iwyu("--config", str(variant))
 
 
+def with_mappings(tree, *files, args=("--no_fwd_decls",), env=None):
+    """Runs the port with these mapping-files and iwyu-args."""
+    text = (tree.root / ".cxx-check-hooks.toml").read_text()
+    for old, values in (
+        ('mapping-files = ["iwyu.imp"]', files),
+        ('iwyu-args = ["--no_fwd_decls"]', args),
+    ):
+        assert old in text
+        key = old.split(" =")[0]
+        text = text.replace(old, f"{key} = {json.dumps(list(values))}")
+    variant = tree.tmp / "variant.toml"
+    variant.write_text(text)
+    return tree.port_iwyu("--config", str(variant), env=env)
+
+
+def edit_config(tree, *changes):
+    """Replaces, in the fixture's configuration, each old text by its new one."""
+    cfg = tree.root / ".cxx-check-hooks.toml"
+    text = cfg.read_text()
+    for old, new in changes:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    cfg.write_text(text)
+
+
+def in_submodule(tree, text):
+    """Commits sub.imp, holding text, in the submodule."""
+    (tree.root / "external/Cytnx/sub.imp").write_text(text)
+    commit_more(tree.root / "external/Cytnx", tree.env)
+
+
+def decided(q):
+    """thing.h fails, as it does when dep.imp is read."""
+    assert q.returncode == 1 and b"dep/public.hpp" in q.stdout, (
+        q.stdout.decode() + q.stderr.decode()
+    )
+    assert b"IWYU reports errors on the mappings" not in q.stdout
+
+
+BROKEN = {
+    "empty": ("", b"Root element must be an array."),
+    "directive": (DEP.replace("include", "inclde", 1), b"Unknown directive 'inclde'."),
+    "ref to nothing": (ref("nope.imp"), b"Cannot open mapping file 'nope.imp'"),
+    "ref to an empty file": (ref("sub.imp"), b"Root element must be an array."),
+    "no position": ("%FOO\n" + DEP, b"<unknown>:0: error: Root element must be"),
+    "not text": (
+        DEP.replace('", "private"', '", "priv\udce9"'),
+        b"Unknown visibility 'priv",
+    ),
+}
+
+
+@pytest.mark.parametrize("text, says", BROKEN.values(), ids=BROKEN)
+def test_broken_mapping_file(tree, text, says):
+    (tree.root / "dep.imp").write_bytes(text.encode(errors="surrogateescape"))
+    commit(tree, {**THING, "sub.imp": ""})
+    q = with_mappings(tree, "dep.imp")
+    out = q.stdout.decode()
+    assert q.returncode == 1 and b"Traceback" not in q.stderr, out + q.stderr.decode()
+    assert b"IWYU reports errors on the mappings" in q.stdout, out
+    # Each of the four headers' runs prints it.
+    assert q.stdout.count(says) == 1, out
+    assert "== " not in out and "headers failed" not in out
+    assert "headers checked" not in out
+
+
+def test_mapping_error_beside_a_failing_header(tree):
+    # With the bracket open IWYU uses what it has read.
+    commit(tree, {**THING, "dep.imp": DEP.replace("}]", "}")})
+    q = with_mappings(tree, "dep.imp")
+    out = q.stdout.decode()
+    assert q.returncode == 1 and "== include/tcapi/thing.h" in out
+    assert "1 of 4 headers failed" in out
+    assert "Could not find closing ]!" in out
+
+
+def test_header_that_does_not_parse(tree):
+    commit(tree, {"include/tcapi/bad.h": "int x = ;\n"})
+    q = tree.port_iwyu()
+    assert q.returncode == 1 and b"bad.h:1:9: error: " in q.stdout, q.stdout.decode()
+    assert b"IWYU reports errors on the mappings" not in q.stdout
+
+
+def test_version_mismatch_with_a_mapping_error(tree):
+    commit(tree, {"iwyu.imp": ""})
+    q = with_config(tree, 'version = "0.27"', 'version = "0.0"')
+    assert q.returncode == 1 and b"headers were checked with" in q.stdout
+    assert b"IWYU reports errors on the mappings" in q.stdout
+
+
+@needs_permissions
+def test_mapping_file_that_cannot_be_read(tree):
+    commit(tree, THING)
+    with permissions(tree.root / "dep.imp", 0):
+        q = with_mappings(tree, "dep.imp")
+    assert q.returncode == 1 and b"IWYU reports errors on the mappings" in q.stdout
+    assert b"Cannot open mapping file" in q.stdout and b"dep.imp" in q.stdout
+
+
+def test_refs(tree):
+    in_submodule(tree, DEP)
+    (tree.root / "maps").mkdir()
+    (tree.root / "maps/beside.imp").write_text(DEP)
+    (tree.root / "maps/main.imp").write_text(ref("beside.imp"))
+    os.symlink("maps/main.imp", tree.root / "link.imp")
+    commit(
+        tree,
+        {
+            **THING,
+            "main.imp": ref("dep.imp"),
+            "in_sub.imp": ref("external/Cytnx/sub.imp"),
+            # Leads to dep.imp only from the directory the sources compile in.
+            "from_build.imp": ref("../dep.imp"),
+        },
+    )
+    for f in (
+        "main.imp",
+        "in_sub.imp",
+        "external/Cytnx/sub.imp",
+        "from_build.imp",
+        "link.imp",
+    ):
+        decided(with_mappings(tree, f))
+
+
+def before_the_headers(tree, *files, says, args=("--no_fwd_decls",)):
+    """The hook stops, saying so, after one run of IWYU on an empty file."""
+    d, env = logged_iwyu(tree)
+    q = with_mappings(tree, *files, args=args, env=env)
+    err = q.stderr.decode()
+    assert q.returncode == 1 and says in err, q.stdout.decode() + err
+    log = d / "include-what-you-use.log"
+    runs = [x for x in log.read_text().splitlines() if "--version" not in x]
+    assert len(runs) == 1 and runs[0].endswith("/empty.h")
+    log.unlink()
+
+
+def test_untracked_refs(tree):
+    (tree.tmp / "outside.imp").write_text(DEP)
+    in_submodule(tree, DEP)
+    os.symlink("u.imp", tree.root / "to_untracked.imp")
+    commit(
+        tree,
+        {
+            **THING,
+            "main.imp": ref("u.imp"),
+            "over.imp": ref("main.imp"),
+            "by_link.imp": ref("to_untracked.imp"),
+            "by_untracked_link.imp": ref("ul.imp"),
+            "out.imp": ref(str(tree.tmp / "outside.imp")),
+            "in_sub.imp": ref("external/Cytnx/sub.imp"),
+            # IWYU's own mappings make <vector> public, which ends a run that
+            # has them before it has read the ref.
+            "vector.imp": '[{"include": ["<vector>", "private", "<v.h>", "public"]}, {"ref": "u.imp"}]',
+        },
+    )
+    (tree.root / "u.imp").write_text(DEP)
+    os.symlink("dep.imp", tree.root / "ul.imp")
+    untracked = "needs u.imp, which git does not track"
+    for f in ("main.imp", "over.imp", "by_link.imp"):
+        before_the_headers(tree, f, says=untracked)
+    before_the_headers(
+        tree, "vector.imp", says=untracked, args=("--no_internal_mappings",)
+    )
+    before_the_headers(
+        tree, "by_untracked_link.imp", says="needs ul.imp, which git does not track"
+    )
+    before_the_headers(tree, "out.imp", says="outside.imp, outside the project")
+    edit_config(
+        tree,
+        ('submodules = ["external/Cytnx"]', "submodules = []"),
+        ('dir = "external/Cytnx/include"', 'dir = "dep"'),
+        ('to = "<cytnx.hpp>"', 'to = "<dep/public.hpp>"'),
+    )
+    before_the_headers(
+        tree,
+        "in_sub.imp",
+        says="lies in the submodule external/Cytnx, which `submodules` does not list",
+    )
+
+
+def test_untracked_ref_with_no_header_left(tree):
+    commit(tree, {"main.imp": ref("u.imp")})
+    (tree.root / "u.imp").write_text("[]")
+    for h in (tree.root / "include/tcapi").iterdir():
+        h.unlink()
+    q = with_mappings(tree, "main.imp")
+    assert q.returncode == 0 and b"0 headers checked" in q.stdout, q.stderr.decode()
+
+
+def test_no_listing_run_without_mapping_files(tree):
+    d, env = logged_iwyu(tree)
+    q = with_mappings(tree, env=env)
+    assert q.returncode == 0, q.stdout.decode() + q.stderr.decode()
+    assert "empty.h" not in (d / "include-what-you-use.log").read_text()
+
+
+def test_mapping_file_in_iwyu_args(tree):
+    commit(tree, THING)
+    # IWYU takes the path from the directory the sources compile in.
+    for args in (["--mapping_file=dep.imp"], ["-m", "dep.imp"]):
+        q = with_mappings(tree, "iwyu.imp", args=args)
+        assert q.returncode == 1, q.stdout.decode()
+        assert b"Cannot open mapping file 'dep.imp'" in q.stdout
+        assert b"IWYU reports errors on the mappings" in q.stdout
+    decided(with_mappings(tree, "iwyu.imp", args=["--mapping_file=../dep.imp"]))
+    q = with_mappings(tree, "iwyu.imp", args=["--keep", "-my_header.hpp"])
+    assert q.returncode == 0, q.stdout.decode() + q.stderr.decode()
+
+
+def test_generated_mapping_file_in_iwyu_args(tree):
+    commit(tree, THING)
+    copy = '  ["cmake", "-E", "copy", "dep.imp", "build-iwyu/gen.imp"],\n'
+    edit_config(tree, ("]\nbuild-dir", copy + "]\nbuild-dir"))
+    decided(with_mappings(tree, "iwyu.imp", args=["--mapping_file=gen.imp"]))
+
+
+SIGNALLED = {
+    "itself": {"main.imp": ref("main.imp")},
+    "each other": {"main.imp": ref("b.imp"), "b.imp": ref("main.imp")},
+    "disagree": {
+        "main.imp": json.dumps(
+            [
+                {"include": ['"dep/private.hpp"', v, "<dep/public.hpp>", "public"]}
+                for v in ("private", "public")
+            ]
+        )
+    },
+    "a pattern": {
+        "main.imp": json.dumps(
+            [
+                {"include": [f, v, "<dep/public.hpp>", "public"]}
+                for f, v in (
+                    ('@"dep/priv.*"', "private"),
+                    ('"dep/private.hpp"', "public"),
+                )
+            ]
+        )
+    },
+}
+
+
+@pytest.mark.parametrize("files", SIGNALLED.values(), ids=SIGNALLED)
+def test_iwyu_ended_by_a_signal(tree, files):
+    commit(tree, {**THING, **files})
+    q = with_mappings(tree, "main.imp")
+    out = q.stdout.decode()
+    assert q.returncode == 1 and "== include/tcapi/thing.h" in out, out
+    assert "ended IWYU; a mapping file that refers back to itself," in out, out
+
+
+def test_no_signal_where_iwyu_exits(tree):
+    commit(tree, {"include/tcapi/bad.h": "#pragma once\n#include <vector>\n"})
+    for args in (["--no_fwd_decls"], ["--error_always=137"]):
+        q = with_mappings(tree, "iwyu.imp", args=args)
+        assert q.returncode == 1 and b"ended IWYU" not in q.stdout, q.stdout.decode()
+
+
+def test_two_public_headers_for_one(tree):
+    two = DEP.replace("dep/public.hpp", "dep/other.hpp")
+    commit(tree, {**THING, "two.imp": two})
+    q = with_mappings(tree, "dep.imp", "two.imp")
+    assert q.returncode == 1 and b"ended IWYU" not in q.stdout, q.stdout.decode()
+
+
+def test_mapping_against_iwyus_own(tree):
+    text = '[{"include": ["<vector>", "private", "<v.h>", "public"]}]'
+    commit(tree, {"vector.imp": text})
+    without = ["--no_internal_mappings"]
+    q = with_mappings(tree, "vector.imp", args=without)
+    assert b"ended IWYU" not in q.stdout and not q.stderr, q.stdout.decode()
+    assert verdict(q) == verdict(with_mappings(tree, args=without))
+    q = with_mappings(tree, "vector.imp")
+    assert q.returncode == 1 and b"ended IWYU" in q.stdout, q.stdout.decode()
+
+
+@pytest.mark.parametrize("spelled", ["link", "FX"])
+def test_mapping_file_read_by_another_spelling_of_the_checkout(tree, spelled):
+    # Built in the root, where IWYU names a ref by PWD's spelling of the root.
+    if spelled == "link":
+        os.symlink(tree.root, tree.tmp / "link")
+    elif not (tree.tmp / "FX").exists():
+        pytest.skip("the file system tells letter cases apart")
+    commit(tree, {"main.imp": ref("dep.imp")})
+    edit_config(
+        tree,
+        ('"-B", "build-iwyu"', '"-B", "."'),
+        ('build-dir = "build-iwyu"', 'build-dir = "."'),
+    )
+    env = dict(tree.env, PWD=str(tree.tmp / spelled))
+    q = with_mappings(tree, "main.imp", env=env)
+    assert b"does not track" not in q.stderr and b"outside" not in q.stderr
+    assert q.returncode == 0, q.stdout.decode() + q.stderr.decode()
+
+
+def test_mapping_files_of_another_index(tree):
+    in_submodule(tree, "[]")
+    commit(tree, {})
+    (tree.root / "main.imp").write_text(ref("external/Cytnx/sub.imp"))
+    own, other = tree.root / ".git/index", tree.tmp / "other-index"
+    shutil.copy(own, other)
+    env = dict(tree.env, GIT_INDEX_FILE=str(other))
+    sh(["git", "add", "main.imp"], tree.root, env)
+    says = b"needs main.imp, which git does not track"
+    q = with_mappings(tree, "main.imp", env=env)
+    assert q.returncode == 0, q.stdout.decode() + q.stderr.decode()
+    q = with_mappings(tree, "main.imp")
+    assert q.returncode == 1 and says in q.stderr
+    without = tree.tmp / "without"
+    shutil.copy(own, without)
+    sh(["git", "add", "main.imp"], tree.root, tree.env)
+    q = with_mappings(tree, "main.imp")
+    assert q.returncode == 0, q.stdout.decode() + q.stderr.decode()
+    q = with_mappings(tree, "main.imp", env=dict(env, GIT_INDEX_FILE=str(without)))
+    assert q.returncode == 1 and says in q.stderr
+
+
+def test_unquoted_map_headers_to(tree):
+    q = with_config(tree, 'to = "<cytnx.hpp>"', 'to = "cytnx.hpp"')
+    assert q.returncode == 1 and b"`to` is cytnx.hpp" in q.stderr
+
+
 def test_map_headers_dir_without_headers(tree):
     q = with_config(tree, 'suffix = ".hpp"', 'suffix = ".hh"')
     assert q.returncode == 1 and b"lists no tracked header ending in .hh" in q.stderr
@@ -269,6 +595,7 @@ def test_help(tree):
         ('"external/Cytnx/include"]', '"./external//Cytnx/include/"]'),
         ('submodules = ["external/Cytnx"]', 'submodules = ["./external//Cytnx"]'),
         ('dir = "external/Cytnx/include"', 'dir = "./external/./Cytnx//include"'),
+        ('mapping-files = ["iwyu.imp"]', 'mapping-files = [".//iwyu.imp"]'),
     ],
 )
 def test_spellings_through_the_hook(tree, old, new):
@@ -322,8 +649,7 @@ def test_header_deleted_in_the_working_tree(tree):
 
 def test_tracked_link_to_nothing(tree):
     os.symlink("gone.h", tree.root / "include/tcapi/link.h")
-    sh(["git", "add", "-A"], tree.root, tree.env)
-    sh(["git", "commit", "-q", "-m", "link"], tree.root, tree.env)
+    commit(tree, {})
     o, q = oracle(tree), tree.port_iwyu()
     assert o.returncode == 1 and verdict(q) == verdict(o)
     assert any("link.h" in x for x in verdict(q)[1])
@@ -347,7 +673,7 @@ def logged_iwyu(tree):
             f'env | grep "^GIT_" >> {d}/{tool}.env\n'
             f'exec {shutil.which(tool)} "$@"\n',
         )
-    return d, dict(tree.env, PATH=f"{d}{os.pathsep}{tree.env['PATH']}")
+    return d, first_on_path(tree.env, d)
 
 
 def test_iwyu_arguments(tree):
@@ -358,8 +684,13 @@ def test_iwyu_arguments(tree):
         for x in (d / "include-what-you-use.log").read_text().splitlines()
         if "--version" not in x
     ]
+    # One run says which mapping files it reads, before the headers.
+    listing, *runs = runs
+    assert listing.endswith("/empty.h") and "/iwyu.imp -Xiwyu -n" in listing
+    assert "-Xiwyu -n -Xiwyu --verbose=5 /" in listing
     assert len(runs) == 3
     for run in runs:
+        assert "--verbose" not in run and " -n " not in run
         assert " -w -x c++-header -fsyntax-only " in run
         assert "-Xiwyu --no_fwd_decls -Xiwyu --error" in run
 
@@ -406,7 +737,7 @@ def test_iwyu_that_cannot_be_started(tree, content, cause):
     d = tree.tmp / "broken"
     write_script(d / "include-what-you-use", "")
     (d / "include-what-you-use").write_bytes(content)
-    env = dict(tree.env, PATH=f"{d}{os.pathsep}{tree.env['PATH']}")
+    env = first_on_path(tree.env, d)
     q = tree.port_iwyu(env=env)
     assert q.returncode == 1 and b"Traceback" not in q.stderr, q.stderr.decode()
     assert b"include-what-you-use could not be started: " + cause in q.stderr

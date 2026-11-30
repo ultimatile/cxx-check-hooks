@@ -119,6 +119,19 @@ def test_errors_name_the_key(tmp_path, capsys, text, says):
     assert says in err, err
 
 
+@pytest.mark.parametrize("to", ["cytnx.hpp", "", "<>", '""', '<x"', "<x", "x>", "<x>y"])
+def test_map_headers_to_must_be_an_include(tmp_path, capsys, to):
+    entry = f"[[iwyu.map-headers]]\ndir = 'x'\nsuffix = '.h'\nto = '{to}'\n"
+    err = stops(capsys, c.load_iwyu, write(tmp_path, MINIMAL + entry))
+    assert f"`to` is {to}; write it as an include" in err, err
+
+
+@pytest.mark.parametrize("to", ["<x>", '"x"', "<a/x.hpp>"])
+def test_map_headers_to(tmp_path, to):
+    entry = f"[[iwyu.map-headers]]\ndir = 'x'\nsuffix = '.h'\nto = '{to}'\n"
+    assert c.load_iwyu(write(tmp_path, MINIMAL + entry)).map_headers[0].to == to
+
+
 def test_missing_file(tmp_path, capsys):
     err = stops(capsys, c.load_tidy, tmp_path)
     assert f"{tmp_path / c.CONFIG_NAME} not found" in err and "--config" in err
@@ -137,6 +150,7 @@ TREE_KEYS = [
     ("iwyu", "sources"),
     ("iwyu", "untracked"),
     ("iwyu", "submodules"),
+    ("iwyu", "mapping-files"),
     ("iwyu", "dir"),
     ("clang-tidy", "sources"),
     ("clang-tidy", "read"),

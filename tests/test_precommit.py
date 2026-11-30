@@ -170,6 +170,41 @@ def test_commit_checks_the_staged_tree(consumer):
     assert (root / "inc/other/api.h").read_text().endswith("#include <vector>\n")
 
 
+def test_commit_checks_the_staged_mapping(consumer):
+    root, env, _, _ = consumer
+    cfg = root / ".cxx-check-hooks.toml"
+    text = cfg.read_text()
+    table = "\n[[iwyu.map-headers]]"
+    assert text.count(table) == 1
+    cfg.write_text(text.replace(table, f'mapping-files = ["map.imp"]\n{table}'))
+    mapping = root / "map.imp"
+    assert pre_commit(root, env, "install").returncode == 0
+
+    def commits(staged, left):
+        mapping.write_text(staged)
+        sh(["git", "add", "-A"], root, env)
+        mapping.write_text(left)
+        r = sh(["git", "commit", "-m", "mapping"], root, env, check=False)
+        assert mapping.read_text() == left
+        return r.returncode, r.stdout.decode() + r.stderr.decode()
+
+    # pre-commit sets an unstaged edit aside, whichever of the two is broken.
+    code, out = commits("[]", "[")
+    assert code == 0 and "Passed" in out, out
+    code, out = commits("[", "[]")
+    assert code == 1 and "IWYU reports errors on the mappings" in out, out
+    # A new mapping file that refers to one of a listed submodule.
+    sub = root / "third_party/dep"
+    (sub / "dep.imp").write_text("[]")
+    commit_more(sub, env)
+    mapping.unlink()
+    mapping = root / "new.imp"
+    cfg.write_text(cfg.read_text().replace('"map.imp"', '"new.imp"'))
+    new = '[{"ref": "third_party/dep/dep.imp"}]'
+    code, out = commits(new, new)
+    assert code == 0 and "Passed" in out, out
+
+
 def test_push(consumer, tmp_path):
     root, env, _, _ = consumer
     assert pre_commit(root, env, "install").returncode == 0

@@ -142,7 +142,12 @@ def fake_git(p, body: str) -> dict:
     $* is its arguments, before the real git."""
     d = p.tmp / "fakegit"
     write_script(d / "git", f'#!/bin/sh\n{body}\nexec {shutil.which("git")} "$@"\n')
-    return dict(p.env, PATH=f"{d}{os.pathsep}{p.env['PATH']}")
+    return first_on_path(p.env, d)
+
+
+def first_on_path(env: dict, d: Path) -> dict:
+    """env with the directory d first on PATH."""
+    return dict(env, PATH=f"{d}{os.pathsep}{env['PATH']}")
 
 
 def git_init(path: Path, env: dict) -> None:
@@ -152,7 +157,8 @@ def git_init(path: Path, env: dict) -> None:
 
 
 def commit_more(sub: Path, env: dict) -> None:
-    """Commits a new header, include/more.hpp, in the repository sub."""
+    """Commits a new header, include/more.hpp, and all other changes in the
+    repository sub."""
     (sub / "include/more.hpp").write_text("#pragma once\n")
     sh(["git", "add", "-A"], sub, env)
     sh(["git", "commit", "-q", "-m", "more"], sub, env)

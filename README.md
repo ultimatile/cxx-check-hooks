@@ -4,7 +4,7 @@
 
 ## The hooks
 
-- **`iwyu`** runs IWYU on every header git tracks under the directories the configuration names, each as its own main file, with the options the project's sources compile with. It fails when IWYU asks a header to add or remove an include, or cannot parse one. It runs before each commit and each merge commit, whatever files the commit changes, since a change outside the headers, such as to the build or a submodule, can change the results.
+- **`iwyu`** runs IWYU on every header git tracks under the directories the configuration names, each as its own main file, with the options the project's sources compile with. It fails when IWYU asks a header to add or remove an include, cannot parse one, or reports an error on a mapping. It runs before each commit and each merge commit, whatever files the commit changes, since a change outside the headers, such as to the build or a submodule, can change the results.
 - **`clang-tidy-baseline`** runs clang-tidy on every selected source in a compile database, normalizes the warnings, and compares them with a baseline file the project commits. It fails on any difference. It runs before a push ([what that covers](#running-by-hand)).
 
 Both give their tool the system include directories the build's compiler searches for the sources' options, so that a tool built apart from the system, such as the clang-tidy wheel from PyPI, reads the standard library the build uses.
@@ -40,9 +40,11 @@ pre-commit replaces the hook's list with yours, so the list must name the `clang
 
 ## Configuration
 
-Each hook reads its table of `.cxx-check-hooks.toml` at the project's git top level; `--config FILE` names another file. A key the tables do not define, a value of another type, and a path in `headers`, `sources`, `untracked`, `submodules`, `mapping-files`, `map-headers`, `read` or `template-dirs` that does not exist each stop the hook with a message naming it, as does a `mapping-files` entry that is not a file, and an empty `build-dir` or `baseline` of `[clang-tidy]`. An empty `headers` array is no error: the `iwyu` hook then checks no header, and of the table's paths only how they are written.
+Each hook reads its table of `.cxx-check-hooks.toml` at the project's git top level; `--config FILE` names another file. A key the tables do not define, a value of another type, and a path in `headers`, `sources`, `untracked`, `submodules`, `mapping-files`, `map-headers`, `read` or `template-dirs` that does not exist each stop the hook with a message naming it, as does a `mapping-files` entry that is not a file, a `map-headers` `to` that is not written `<x>` or `"x"`, and an empty `build-dir` or `baseline` of `[clang-tidy]`. An empty `headers` array is no error: the `iwyu` hook then checks no header, and of the table's paths only how they are written.
 
-The entries of `headers`, `sources`, `untracked`, `submodules`, `read` and `template-dirs` and the `dir` of `map-headers` name something in the tree. `./x`, `a//b` and `a/./b` are read as `x` and `a/b`. An entry stops the hook when it is empty or absolute, holds `..`, ends in `/.`, or is spelled otherwise than on disk, in letter case or in Unicode form, where the directory that holds it can be listed; `[clang-tidy]` also refuses `.`. An `untracked` directory must hold no submodule, nor lie in a submodule of a submodule, since git would not list the files there; name directories inside a submodule instead.
+The entries of `headers`, `sources`, `untracked`, `submodules`, `mapping-files`, `read` and `template-dirs` and the `dir` of `map-headers` name something in the tree. `./x`, `a//b` and `a/./b` are read as `x` and `a/b`. An entry stops the hook when it is empty or absolute, holds `..`, ends in `/.`, or is spelled otherwise than on disk, in letter case or in Unicode form, where the directory that holds it can be listed; `[clang-tidy]` also refuses `.`. An `untracked` directory must hold no submodule, nor lie in a submodule of a submodule, since git would not list the files there; name directories inside a submodule instead.
+
+A mapping file of `mapping-files`, and each file it refers to by `ref`, must be one git tracks, in the project or in a submodule that `submodules` lists; a symbolic link in the project that leads to one must be tracked too. The `dir` of `map-headers` must lie in no submodule that `submodules` does not list. The `iwyu` hook fails when IWYU reports an error on a mapping, which IWYU itself does not count as a failure. It cannot tell what IWYU leaves out of a mapping file without reporting it: what follows the closing bracket of the file's array, as a second array, and an `@` pattern that is no regular expression.
 
 ```toml
 [iwyu]
@@ -62,11 +64,13 @@ source-suffixes = [".cpp", ".cc", ".cxx"]
 # Directories where an untracked file, or a directory git cannot read, stops
 # the check (default: headers).
 untracked = ["include", "external/dep/include"]
-# Submodules that must be checked out at the commit the index records, without edits.
+# Submodules that must be checked out at the commit the index records, without edits;
+# those that hold a mapping file or a map-headers dir must be listed.
 submodules = ["external/dep"]
 # IWYU mapping files the project commits.
 mapping-files = ["iwyu.imp"]
-# Options passed to IWYU with -Xiwyu, after the mappings.
+# Options passed to IWYU with -Xiwyu, after the mappings. A mapping file named here
+# need not be tracked; IWYU takes its path from the directory the sources compile in.
 iwyu-args = ["--no_fwd_decls"]
 # The IWYU version the headers were made clean with; another one warns, which
 # pre-commit shows only when the hook fails or with --verbose.

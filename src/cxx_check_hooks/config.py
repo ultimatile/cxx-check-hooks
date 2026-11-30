@@ -7,23 +7,34 @@ the project root for [iwyu], and for [clang-tidy] the analyzed tree, but for
 project unless `--root DIR` names another one.
 
 The entries that name something in the tree, those of `headers`, `sources`,
-`untracked`, `submodules`, `read`, `template-dirs` and a `map-headers` `dir`,
-are read without their `.` components and extra slashes, and must be spelled
-as the disk spells them, so far as the directories that hold them can be
-listed.
+`untracked`, `submodules`, `mapping-files`, `read`, `template-dirs` and a
+`map-headers` `dir`, are read without their `.` components and extra slashes,
+and must be spelled as the disk spells them, so far as the directories that
+hold them can be listed.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import stat
 import sys
 import unicodedata
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .common import ABSENT, die, git_paths, gitlinks, split_submodule
+from .common import (
+    ABSENT,
+    containing_submodule,
+    die,
+    git_paths,
+    gitlinks,
+    is_tracked,
+    split_submodule,
+    submodule_dir,
+)
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -115,7 +126,7 @@ class _Reader:
         without it, since a directory link with `/.` after it is walked as a
         directory and one without it is not."""
         if not entry:
-            self.fail(f"`{key}` holds an empty entry; name a directory")
+            self.fail(f"`{key}` holds an empty entry")
         if (
             entry.startswith("/")
             or ".." in entry.split("/")
@@ -170,13 +181,14 @@ class _Reader:
         for entry in value:
             sub = _Reader(self.path, f"{self.table}.{key}", entry)
             sub.check_keys(["dir", "suffix", "to"])
-            out.append(
-                MapHeaders(
-                    dir=sub.tree_path("dir", sub.string("dir", required=True)),
-                    suffix=sub.string("suffix", required=True),
-                    to=sub.string("to", required=True),
-                )
+            m = MapHeaders(
+                dir=sub.tree_path("dir", sub.string("dir", required=True)),
+                suffix=sub.string("suffix", required=True),
+                to=sub.string("to", required=True),
             )
+            if not re.fullmatch(r'<[^<>"]+>|"[^<>"]+"', m.to):
+                sub.fail(f'`to` is {m.to}; write it as an include, <x> or "x"')
+            out.append(m)
         return tuple(out)
 
 
@@ -248,7 +260,7 @@ def load_iwyu(root: Path, path: str | None = None) -> IwyuConfig:
         ),
         untracked=headers if untracked is None else untracked,
         submodules=r.tree_paths("submodules") or (),
-        mapping_files=r.strings("mapping-files") or (),
+        mapping_files=r.tree_paths("mapping-files") or (),
         iwyu_args=r.strings("iwyu-args") or (),
         version=r.string("version"),
         map_headers=r.map_headers("map-headers"),
@@ -330,7 +342,7 @@ def _must_list_untracked(root: Path, entry: str) -> None:
     repository that holds it (root or one of its submodules), would list only
     in part: one that is, holds or lies in a submodule of that repository."""
     sub, inner = split_submodule(root, entry)
-    for link in gitlinks(root, None if sub is None else root / sub):
+    for link in gitlinks(root, submodule_dir(root, sub)):
         # git run in a submodule that is not checked out lists that submodule
         # itself, from the repository above, as ./
         if link == "./":
@@ -347,14 +359,63 @@ def _must_list_untracked(root: Path, entry: str) -> None:
             )
 
 
+def _must_be_listed(config: IwyuConfig, root: Path, path: str, what: str) -> None:
+    """Stops, naming what, when path, relative to root, is or lies in a
+    submodule of root that `submodules` does not list."""
+    sub = containing_submodule(root, path)
+    if sub is not None and sub not in config.submodules:
+        die(
+            f"{what} lies in the submodule {sub}, which `submodules` does not list",
+            "list it there, so that the check stops on one at another commit than the index records",
+        )
+
+
+def _links_and_target(path: Path) -> Iterator[tuple[str, bool]]:
+    """Each symbolic link the system passes to open path, which exists, then
+    what it opens, each in a directory spelled without links, and whether it
+    is a link."""
+    at = "/"
+    parts = list(path.parts)
+    while parts:
+        # A .. is kept: at holds no link, so dropping it later is safe.
+        step = os.path.join(at, parts.pop(0))
+        if os.path.islink(step):
+            yield step, True
+            parts = [*Path(os.readlink(step)).parts, *parts]
+        else:
+            at = step
+    yield at, False
+
+
+def check_mapping_file(config: IwyuConfig, root: Path, path: str, what: str) -> None:
+    """Stops, naming what, unless path, a mapping file relative to root or
+    absolute, lies in root, and git tracks it and each symbolic link in root
+    that leads to it, in the project or in a submodule `submodules` lists."""
+    top = os.path.realpath(root)
+    for step, is_link in _links_and_target(Path(top, path)):
+        inside = os.path.relpath(step, top)
+        if inside.split("/")[0] == "..":
+            if is_link:
+                continue
+            die(f"{what} is {step}, outside the project", "copy it into the project")
+        _must_be_listed(config, root, inside, what)
+        if not is_tracked(root, inside):
+            die(
+                f"{what} needs {inside}, which git does not track",
+                "the project, or a submodule `submodules` lists, has to track it; a submodule of a submodule cannot",
+            )
+
+
 def check_iwyu_paths(config: IwyuConfig, root: Path) -> None:
     """Every path the `headers`, `sources`, `untracked`, `submodules`,
     `mapping-files` and `map-headers` entries of the [iwyu] table name must
     exist (`build-dir` is the configure's to make), a `mapping-files` entry
-    being a file; `headers` and `submodules` entries must select tracked
-    files, a `submodules` entry being a submodule and a `headers` entry
-    holding none; an `untracked` entry must be one whose untracked files git
-    lists in full. An empty array is no error."""
+    being a file that check_mapping_file accepts and a `map-headers` `dir`
+    lying in no submodule that `submodules` does not list; `headers` and
+    `submodules` entries must select tracked files, a `submodules` entry being
+    a submodule and a `headers` entry holding none; an `untracked` entry must
+    be one whose untracked files git lists in full. An empty array is no
+    error."""
     links = set(gitlinks(root))
     for entry in config.headers:
         _must_exist(root, "headers", entry)
@@ -372,19 +433,30 @@ def check_iwyu_paths(config: IwyuConfig, root: Path) -> None:
             _must_exist(root, key, entry)
     for entry in config.untracked:
         _must_list_untracked(root, entry)
-    # IWYU reads a mapping file, and passes a header whose mapping file it
-    # cannot open, so a symbolic link must reach one.
-    for entry in config.mapping_files:
-        if not os.path.exists(root / entry):
-            die(f"`mapping-files` entry {entry} does not exist under {root}")
-        if not os.path.isfile(root / entry):
-            die(f"`mapping-files` entry {entry} is not a file")
     for entry in config.submodules:
         _must_exist(root, "submodules", entry)
         if entry not in links:
             die(f"`submodules` entry {entry} is not a submodule of {root}")
+    for entry in config.mapping_files:
+        what = f"`mapping-files` entry {entry}"
+        try:
+            os.stat(root / entry)
+        except (OSError, ValueError) as e:
+            # A NUL in the entry is a ValueError.
+            if getattr(e, "errno", None) not in ABSENT:
+                die(
+                    f"{what}: cannot read {root / entry}: {getattr(e, 'strerror', None) or e}"
+                )
+        _must_exist(root, "mapping-files", entry)
+        # A link to nothing exists itself; IWYU would go on without a mapping.
+        if not os.path.exists(root / entry):
+            die(f"{what} does not exist under {root}")
+        if not os.path.isfile(root / entry):
+            die(f"{what} is not a file")
+        check_mapping_file(config, root, entry, what)
     for m in config.map_headers:
         _must_exist(root, "map-headers dir", m.dir)
+        _must_be_listed(config, root, m.dir, f"`map-headers dir` entry {m.dir}")
 
 
 def tidy_dirs(
