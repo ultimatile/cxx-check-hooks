@@ -1,18 +1,3 @@
-# Ported from tcapi-backend-cytnx, scripts/iwyu-check.py at
-# https://github.com/r-ccs-cms/tcapi-backend-cytnx/blob/ca92a33350e408ec4118183818de9fb49949f1e3/scripts/iwyu-check.py
-# Copyright 2025 ultimatile. Licensed under the Apache License, Version 2.0.
-# Changes from upstream: the build directory, the configure commands, the
-# headers, the sources, the directories guarded against untracked files, the
-# submodules, the mappings, the extra IWYU options and the checked IWYU version
-# come from .cxx-check-hooks.toml; the compile database is checked for a
-# rewrite instead of being removed first, and generated headers are removed,
-# where a project needs it, by its own configure commands; a version mismatch
-# is reported on every run that checks headers; a line git prints on stderr
-# while listing untracked files also stops the check; an include-what-you-use
-# that cannot be started stops it with a message; an error IWYU reports on a
-# mapping, for a header that passes, fails the check, a header run that a
-# signal ended is said to be one, and a run on an empty file, before the
-# headers, finds the mapping files IWYU reads, which git must track.
 """Check a project's headers with include-what-you-use (IWYU).
 
 Usage: cxx-check-iwyu [--config FILE]

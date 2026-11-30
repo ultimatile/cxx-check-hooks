@@ -1,10 +1,3 @@
-# Ported from tcapi-backend-cytnx, scripts/system_includes.py at
-# https://github.com/r-ccs-cms/tcapi-backend-cytnx/blob/ca92a33350e408ec4118183818de9fb49949f1e3/scripts/system_includes.py
-# Copyright 2025 ultimatile. Licensed under the Apache License, Version 2.0.
-# Changes from upstream: a module, not a script; the sources are those under
-# configured directories with configured suffixes, not those under source/;
-# die and run_checked come from common; tool_flags returns what the script's main
-# printed.
 """Find the system include directories a build's compiler searches, for a
 clang-based tool that reads the build's compile commands.
 

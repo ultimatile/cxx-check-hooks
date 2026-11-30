@@ -1,9 +1,3 @@
-# Ported from tcapi-backend-cytnx, the awk programs of scripts/tidy-count.sh at
-# https://github.com/r-ccs-cms/tcapi-backend-cytnx/blob/ca92a33350e408ec4118183818de9fb49949f1e3/scripts/tidy-count.sh
-# Copyright 2025 ultimatile. Licensed under the Apache License, Version 2.0.
-# Changes from upstream: Python functions over bytes in place of awk programs,
-# each reproducing the awk's output for the same input as macOS's awk gives
-# it, a line ending at its first NUL byte included.
 """Text processing of the clang-tidy baseline check, with no I/O.
 
 The functions work on bytes, so that the text of a source file reaches the
@@ -27,9 +21,8 @@ _AFTER = b"/=:;,\"'"
 
 
 def lines_of(data: bytes) -> list[bytes]:
-    """The records awk reads from data: split at LF only, a final LF ending
-    the last record rather than starting another, and each record cut at its
-    first NUL byte, as macOS's awk holds a record as a C string."""
+    """The lines of data: split at LF only, a final LF ending the last line
+    rather than starting another, and each line cut at its first NUL byte."""
     if not data:
         return []
     parts = data.split(b"\n")
@@ -146,9 +139,8 @@ def _db_value(line: bytes) -> bytes:
 
 def database_entries(data: bytes) -> list[tuple[bytes, bytes, bytes]]:
     """(file, command, directory) for each entry of compile_commands.json,
-    read line by line as the original's awk reads the file CMake writes: the
-    directory and command lines before each file line, with only \\" and \\\\
-    unescaped."""
+    read line by line as CMake writes the file: the directory and command
+    lines before each file line, with only \\" and \\\\ unescaped."""
     entries = []
     directory = command = b""
     for line in lines_of(data):
@@ -162,10 +154,10 @@ def database_entries(data: bytes) -> list[tuple[bytes, bytes, bytes]]:
 
 
 def shell_words(s: bytes) -> list[bytes]:
-    """The shell command line s split into words as the original's awk
-    splits it: quotes group, and a backslash takes the next character
-    literally outside single quotes, inside double quotes too, whatever that
-    character is, where sh would keep the backslash before most."""
+    """The shell command line s split into words: quotes group, and a
+    backslash takes the next character literally outside single quotes, inside
+    double quotes too, whatever that character is, where sh would keep the
+    backslash before most."""
     words = []
     cur = b""
     q = b""
@@ -261,12 +253,12 @@ def config_line(file: bytes, command: bytes, build: bytes, root: bytes) -> bytes
 
 def config_mismatch(base: Sequence[bytes], cur: Sequence[bytes]) -> list[bytes]:
     """For each source present in both sorted sets of config lines whose
-    option sets differ, the report the original prints for it, by source."""
+    option sets differ, a report of both sets, by source."""
 
     def sets(lines: Sequence[bytes]) -> dict[bytes, bytes]:
         out: dict[bytes, bytes] = {}
         for line in lines:
-            # awk reads a field a line lacks as empty.
+            # A field a line lacks is read as empty.
             source, options = (*line.split(b"\t")[1:3], b"", b"")[:2]
             out[source] = out.get(source, b"") + b"\n      " + options
         return out
@@ -291,7 +283,7 @@ _Q = 2147483629
 
 class NolintScan:
     """The NOLINT scan over the files of one run: its keys, the checks the
-    directives name, and the violations, as the original's awk writes them."""
+    directives name, and the violations."""
 
     def __init__(self, build: bytes, root: bytes):
         self.build, self.root = build, root
@@ -563,7 +555,7 @@ _SAFE = re.compile(rb"[^A-Za-z0-9_@%+=:,./-]")
 
 def shell_quote(s: bytes) -> bytes:
     """s as Python's shlex.quote writes it, but for the empty string, which
-    stays empty as the original's awk leaves it."""
+    stays empty."""
     if not _SAFE.search(s):
         return s
     return b"'" + s.replace(b"'", b"'\"'\"'") + b"'"

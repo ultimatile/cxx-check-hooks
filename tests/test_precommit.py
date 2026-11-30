@@ -1,5 +1,5 @@
 """The hooks run by pre-commit itself, from a commit of this repository, in
-a project whose layout differs from tcapi-backend-cytnx's.
+a project whose layout differs from the fixtures'.
 
 Slow: pre-commit builds each hook's environment and installs the clang-tidy
 wheel from PyPI. Run with `-m slow`; they are deselected otherwise.

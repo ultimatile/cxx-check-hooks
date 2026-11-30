@@ -1,20 +1,3 @@
-# Ported from tcapi-backend-cytnx: die, run and run_checked from
-# scripts/system_includes.py, and env_without_git_locals, the git helpers, the
-# untracked-file listing, find_executable and the editor and Finder file
-# patterns from scripts/iwyu-check.py, at
-# https://github.com/r-ccs-cms/tcapi-backend-cytnx/tree/ca92a33350e408ec4118183818de9fb49949f1e3/scripts
-# Copyright 2025 ultimatile. Licensed under the Apache License, Version 2.0.
-# Changes from upstream: every command takes its working directory explicitly
-# instead of defaulting to the script's repository, and run can also return
-# the output as bytes and keep stderr out of it; git keeps stderr out of what
-# it returns, where upstream merges it; the untracked-file listing finds the
-# submodule holding a directory itself and lists the lines git prints on
-# stderr as entries of their own; run_checked also stops, naming the command,
-# when the command cannot be started; project_root, submodule_dir, is_tracked
-# and the filter that takes git's repository variables out of an environment
-# are new; find_executable returns None for its caller to report instead of
-# stopping; refresh_database replaces the removal of the compile database
-# before configuring with a check that the configure rewrote it.
 """Helpers shared by the include-what-you-use and clang-tidy baseline hooks."""
 
 from __future__ import annotations

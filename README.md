@@ -175,4 +175,4 @@ The parsing assumes a build whose selected compile commands run in the build dir
 
 ## License
 
-[Apache-2.0](LICENSE). The hooks are a port of scripts from [tcapi-backend-cytnx](https://github.com/r-ccs-cms/tcapi-backend-cytnx); each ported source names its upstream file.
+[Apache-2.0](LICENSE).

@@ -1,26 +1,3 @@
-# Ported from tcapi-backend-cytnx, scripts/tidy-count.sh at
-# https://github.com/r-ccs-cms/tcapi-backend-cytnx/blob/ca92a33350e408ec4118183818de9fb49949f1e3/scripts/tidy-count.sh
-# Copyright 2025 ultimatile. Licensed under the Apache License, Version 2.0.
-# Changes from upstream: Python in place of Bash and awk, with the original's
-# checks in the same order and the same baseline format apart from its header
-# line; the directories, the source suffixes, the build directory, the baseline
-# and the configure hint come from .cxx-check-hooks.toml; the port adds its own
-# stops (a configured directory missing, not to be reached or spelled
-# otherwise than on disk, a clang-tidy
-# wheel without its binary, a baseline whose directory is missing, a tool or a
-# git that cannot be started, the target of a link that cannot be read); the
-# pin comes from the clang-tidy wheel installed beside this package instead of
-# .pre-commit-config.yaml, and for the configured baseline, which a path
-# through a symbolic link names too, that wheel's binary runs unless CLANG_TIDY
-# names one; that wheel's own run-clang-tidy.py runs with this package's
-# Python; the compile database is checked for a rewrite instead of being
-# removed first, and CMake does not get the variables that name the project's
-# repository to git; the scans leave out what is named .git; the untracked and
-# clean-tree checks also cover files reached through a directory symbolic link;
-# the baseline is replaced in one step; a failed analysis also names the
-# include-path variables set and a clang-tidy wrapper script that sets them;
-# messages name this package and its README, and commands for this environment
-# as the script was started.
 """Count clang-tidy warnings on a project's sources in a form that is
 comparable from one run to the next, and compare them with a committed
 baseline.
@@ -524,9 +501,9 @@ def _scanned_files(
     is named .git. The header CMake fills in from each template
     <dir>/<path>.in, <build>/<dir>/<path>, is scanned too, so that a directive
     in a template is keyed by the code it covers once filled in. Without
-    strict, as for the checks that run before the NOLINT scan, a template without its
-    filled-in header is passed over, so that the scan stops on it where the
-    original does."""
+    strict, as for the checks that run before the NOLINT scan, a template
+    without its filled-in header is passed over, and left for the scan to stop
+    on."""
     spelled = {}
     for d in dirs["sources"] + dirs["read"] + dirs["template-dirs"]:
         for path in _walk_files(os.path.join(root, d), follow=True):

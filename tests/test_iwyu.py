@@ -1,5 +1,5 @@
-"""The IWYU port against the original iwyu-check.py on a tree shaped like
-tcapi-backend-cytnx, and the port's own guards."""
+"""The iwyu hook against the original iwyu-check.py, on a tree of the shape
+that script reads, and the hook's own guards."""
 
 from __future__ import annotations
 
