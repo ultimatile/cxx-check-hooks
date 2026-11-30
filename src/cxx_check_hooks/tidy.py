@@ -4,16 +4,23 @@
 # Changes from upstream: Python in place of Bash and awk, with the original's
 # checks in the same order and the same baseline format apart from its header
 # line; the directories, the source suffixes, the build directory, the baseline
-# and the configure hint come from .cxx-check-hooks.toml; the port adds its own stops (a
-# configured directory missing, a clang-tidy wheel without its binary); the
+# and the configure hint come from .cxx-check-hooks.toml; the port adds its own
+# stops (a configured directory missing, not to be reached or spelled
+# otherwise than on disk, a clang-tidy
+# wheel without its binary, a baseline whose directory is missing, a tool or a
+# git that cannot be started, the target of a link that cannot be read); the
 # pin comes from the clang-tidy wheel installed beside this package instead of
-# .pre-commit-config.yaml, and for the
-# configured baseline that wheel's binary runs unless CLANG_TIDY names one; the
-# compile database is checked for a rewrite instead of being removed first;
-# the untracked and clean-tree checks also cover files reached through a
-# directory symbolic link; a failed analysis also names the include-path
-# variables set and a clang-tidy wrapper script that sets them; messages name
-# this package and its README.
+# .pre-commit-config.yaml, and for the configured baseline, which a path
+# through a symbolic link names too, that wheel's binary runs unless CLANG_TIDY
+# names one; that wheel's own run-clang-tidy.py runs with this package's
+# Python; the compile database is checked for a rewrite instead of being
+# removed first, and CMake does not get the variables that name the project's
+# repository to git; the scans leave out what is named .git; the untracked and
+# clean-tree checks also cover files reached through a directory symbolic link;
+# the baseline is replaced in one step; a failed analysis also names the
+# include-path variables set and a clang-tidy wrapper script that sets them;
+# messages name this package and its README, and commands for this environment
+# as the script was started.
 """Count clang-tidy warnings on a project's sources in a form that is
 comparable from one run to the next, and compare them with a committed
 baseline.
@@ -48,16 +55,17 @@ from __future__ import annotations
 import importlib.metadata
 import os
 import re
+import secrets
 import shlex
 import stat
 import sys
-import tempfile
 from collections import Counter
 from pathlib import Path
 
 from . import DEFAULT_CLANG_TIDY_PIN
 from . import tidy_text as tt
 from .common import (
+    ABSENT,
     die,
     find_executable,
     git,
@@ -65,7 +73,8 @@ from .common import (
     is_editor_file,
     project_root,
     refresh_database,
-    run,
+    run_started,
+    without_repository,
 )
 from .config import TidyConfig, load_tidy, tidy_dirs
 from .system_includes import tool_flags
@@ -134,6 +143,30 @@ def _same(a: str, b: str) -> bool:
         return False
 
 
+def _same_place(a: str, b: str) -> bool:
+    """Whether a and b, symbolic links followed, are one path, or name one
+    file of one directory but for letter case, which the file system may not
+    tell apart."""
+    ra, rb = os.path.realpath(a), os.path.realpath(b)
+    (da, na), (db, nb) = os.path.split(ra), os.path.split(rb)
+    return ra == rb or (na.casefold() == nb.casefold() and _same(da, db))
+
+
+def _under_pre_commit() -> bool:
+    return os.environ.get("PRE_COMMIT") == "1"
+
+
+def _wheel_home() -> tuple[str, str] | None:
+    """The version of the clang-tidy distribution beside this package and the
+    directory its clang-tidy and runner are installed in, whether or not they
+    are there; None without the distribution."""
+    try:
+        dist = importlib.metadata.distribution("clang-tidy")
+    except importlib.metadata.PackageNotFoundError:
+        return None
+    return dist.version, str(dist.locate_file("clang_tidy/data/bin"))
+
+
 def _wheel() -> tuple[str, Path] | None:
     """The version of the clang-tidy distribution beside this package and its
     clang-tidy binary, located from the distribution's file list (the 21.1.6
@@ -157,8 +190,14 @@ def _wheel() -> tuple[str, Path] | None:
     return dist.version, binary
 
 
-def _runner_command(runner: str) -> list[str]:
-    return [sys.executable, runner] if runner.endswith(".py") else [runner]
+def _runner_command(runner: str, tidy_path: str) -> list[str]:
+    """The runner of the clang-tidy wheel beside this package, next to that
+    wheel's clang-tidy, with this Python; any other as it says itself."""
+    home = _wheel_home()
+    own = home is not None and all(
+        _same(os.path.dirname(x), home[1]) for x in (tidy_path, runner)
+    )
+    return [sys.executable, runner] if own and runner.endswith(".py") else [runner]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -168,11 +207,9 @@ def main(argv: list[str] | None = None) -> int:
 
     # The --config, --root and BUILD_DIR given, repeated in the commands a
     # message suggests.
-    rerun = _config_arg(a.config)
-    if a.root is not None:
-        rerun += f" --root {shlex.quote(a.root)}"
+    rerun = _option("config", a.config) + _option("root", a.root)
     if a.build is not None:
-        rerun += f" {shlex.quote(a.build)}"
+        rerun += f" {_shown(a.build)}"
 
     if a.root is not None:
         if not os.path.isdir(a.root):
@@ -183,14 +220,16 @@ def main(argv: list[str] | None = None) -> int:
     is_project = _same(root, str(project))
     default_baseline = os.path.abspath(project / config.baseline)
     baseline = a.baseline if a.baseline is not None else default_baseline
-    # Whether FILE is the configured baseline: the same file, or, while it
-    # does not exist but its directory does, the same path once made absolute.
-    is_default = _same(baseline, default_baseline) or (
-        os.path.isdir(os.path.dirname(os.path.abspath(baseline)))
-        and os.path.abspath(baseline) == default_baseline
+    # Whether FILE is the configured baseline: the same file, or, as while
+    # neither exists, the same place.
+    is_default = _same(baseline, default_baseline) or _same_place(
+        baseline, default_baseline
     )
     if os.path.isdir(baseline):
         die(f"baseline {baseline} is a directory; give the path of a file")
+    baseline_dir = os.path.dirname(os.path.abspath(baseline))
+    if a.mode != "count" and not os.path.isdir(baseline_dir):
+        die(f"the directory {baseline_dir} of the baseline does not exist")
     configure_hint = (
         [f"configure it, as with: {config.configure_hint}"]
         if config.configure_hint
@@ -221,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
 
     wheel = _wheel() if pinned else None
     if pinned and wheel is None:
-        if os.environ.get("PRE_COMMIT") == "1":
+        if _under_pre_commit():
             die(
                 f"--{a.mode} with {baseline} needs the clang-tidy wheel, and the hook's environment has none",
                 "a project's additional_dependencies for this hook replaces the hook's own list,",
@@ -241,9 +280,12 @@ def main(argv: list[str] | None = None) -> int:
                 f"the installed clang-tidy wheel is {pin}, which does not start with an LLVM release X.Y.Z"
             )
         pin_release = m.group(0)
+    # Every mode's messages name the wheel installed, also those of a mode
+    # that does not run it.
+    home = (pin, str(wheel[1].parent)) if wheel is not None else _wheel_home()
     installed = (
-        f"the installed clang-tidy wheel is {pin}"
-        if pin
+        f"the installed clang-tidy wheel is {home[0]}"
+        if home is not None
         else "no clang-tidy wheel is installed beside this package"
     )
     update_hint = [
@@ -255,10 +297,12 @@ def main(argv: list[str] | None = None) -> int:
         [
             "run with the pinned clang-tidy:",
             *with_pin_command(a.mode),
+            installed,
         ]
         if is_default
         else [
-            "put the clang-tidy to compare with first on PATH, or set CLANG_TIDY to it"
+            "put the clang-tidy to compare with first on PATH, or set CLANG_TIDY to it",
+            installed,
         ]
     )
 
@@ -292,13 +336,13 @@ def main(argv: list[str] | None = None) -> int:
     if runner is None:
         # Running with the pinned wheel helps only when the wheel ships a
         # runner.
-        wheel_runs = wheel is not None and any(
-            find_executable(os.path.join(os.path.dirname(wheel[1]), name))
+        wheel_runs = home is not None and any(
+            find_executable(os.path.join(home[1], name))
             for name in ("run-clang-tidy", "run-clang-tidy.py")
         )
-        if wheel is not None and not wheel_runs:
+        if home is not None and not wheel_runs:
             details = [
-                f"the installed clang-tidy wheel, {pin}, ships no run-clang-tidy.py",
+                f"the installed clang-tidy wheel, {home[0]}, ships no run-clang-tidy.py",
                 "put a run-clang-tidy on PATH",
             ]
         elif is_default:
@@ -309,7 +353,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             details = missing_hint
         die(f"run-clang-tidy not found next to {tidy_path} or on PATH", *details)
-    version_out = run([tidy_path, "--version"], Path(root))
+    version_out = run_started([tidy_path, "--version"], Path(root))
     if version_out.returncode != 0:
         die(f"cannot run {tidy_path} --version:", *version_out.stdout.splitlines())
     version = ""
@@ -351,15 +395,33 @@ def main(argv: list[str] | None = None) -> int:
     )
 
 
-def _config_arg(config: str | None) -> str:
-    """The run's --config, as the commands a message suggests repeat it."""
-    return f" --config {shlex.quote(config)}" if config is not None else ""
+def _shown(path: str) -> str:
+    """path as a command a message suggests gives it. pre-commit runs the
+    hook in the project's top directory, which need not be the user's."""
+    return shlex.quote(os.path.abspath(path) if _under_pre_commit() else path)
 
 
-def _fallback_hint(config: str | None) -> None:
-    """The steps of the comparison in another environment, carrying the
-    run's --config."""
-    cfg = _config_arg(config)
+def _option(name: str, path: str | None) -> str:
+    """The run's option --name, as the commands a message suggests repeat
+    it."""
+    return f" --{name} {_shown(path)}" if path is not None else ""
+
+
+def _self() -> str:
+    """This script as a command of this environment. Under pre-commit the
+    hook's own environment is on PATH, which need not be on the user's."""
+    if os.path.basename(sys.argv[0]) != SELF:
+        return f"{shlex.quote(sys.executable)} -m cxx_check_hooks.tidy"
+    on_path = find_executable(SELF)
+    if not _under_pre_commit() and on_path and _same(on_path, sys.argv[0]):
+        return SELF
+    return shlex.quote(os.path.abspath(sys.argv[0]))
+
+
+def _fallback_hint(a: Args) -> None:
+    """The steps of the comparison in another environment, carrying the run's
+    --config and, in the second run, its --root."""
+    cfg, me = _option("config", a.config), _self()
     print(
         f"""To compare in this environment, measure the change's base commit here too
 (GCC or Clang builds only, with the run-clang-tidy of LLVM 21 or 23, whose output
@@ -368,24 +430,31 @@ this script reads):
   git -C <dir> submodule update --init --recursive
   configure <dir> and this tree the same way, with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
   put the clang-tidy to use first on PATH, or set CLANG_TIDY to it
-  {SELF} --update{cfg} --baseline <file> --root <dir> <dir's build directory>
-  {SELF} --check{cfg} --baseline <file> <this tree's build directory>
+  {me} --update{cfg} --baseline <file> --root <dir> <dir's build directory>
+  {me} --check{cfg} --baseline <file>{_option("root", a.root)} <this tree's build directory>
 The README describes this. To push without the check: SKIP=clang-tidy-baseline git push""",
         file=sys.stderr,
     )
 
 
 def _git_ok(root: str) -> bool:
-    return (
-        run(["git", "-C", root, "rev-parse", "--git-dir"], Path(root)).returncode == 0
-    )
+    """Whether root is in a git checkout; without a git on PATH, it counts as
+    being in none."""
+    if find_executable("git") is None:
+        return False
+    result = run_started(["git", "-C", root, "rev-parse", "--git-dir"], Path(root))
+    return result.returncode == 0
 
 
 def _git_lines(root: str, *args: str, failed: str) -> list[bytes]:
     """The lines git, run in root, prints on stdout, the last one empty,
-    stopping with failed when git fails. Its stderr goes to this process's,
-    so that a warning is not read as a file name."""
-    result = run(["git", "-C", root, *args], Path(root), binary=True, stderr=None)
+    stopping with failed when git fails or is not on PATH. Its stderr goes to
+    this process's, so that a warning is not read as a file name."""
+    if find_executable("git") is None:
+        die(failed)
+    result = run_started(
+        ["git", "-C", root, *args], Path(root), binary=True, stderr=None
+    )
     if result.returncode != 0:
         die(failed)
     return result.stdout.split(b"\n")
@@ -395,14 +464,28 @@ def _walk_files(start: str, follow: bool) -> list[str]:
     """The regular files under start, spelled from start as find spells them;
     with follow, through symbolic links, passing over a directory that is
     one of its own ancestors on the walk, as macOS's find -L does; without
-    it, nothing under a start that is itself a symbolic link."""
+    it, nothing under a start that is itself a symbolic link. What is named
+    .git, git's own files, is left out. A directory that cannot be read, and
+    with follow a link whose target cannot be reached, stops the walk; a link
+    to nothing is passed over."""
     if not follow and os.path.islink(start):
         return []
     out = []
     # For each directory still to be walked, the (st_dev, st_ino) of its
     # ancestors on the walk.
     ancestors: dict[str, set[tuple[int, int]]] = {}
-    for dirpath, dirnames, filenames in os.walk(start, followlinks=follow):
+
+    def stop(e: OSError) -> None:
+        die(f"cannot read {e.filename}: {e.strerror}")
+
+    def pass_over(path: str, e: OSError) -> None:
+        if e.errno not in ABSENT or not os.path.islink(path):
+            stop(e)
+
+    for dirpath, dirnames, filenames in os.walk(
+        start, followlinks=follow, onerror=stop
+    ):
+        dirnames[:] = [d for d in dirnames if d != ".git"]
         if follow:
             st = os.stat(dirpath)
             above = ancestors.pop(dirpath, set()) | {(st.st_dev, st.st_ino)}
@@ -411,17 +494,21 @@ def _walk_files(start: str, follow: bool) -> list[str]:
                 sub = os.path.join(dirpath, d)
                 try:
                     dst = os.stat(sub)
-                except OSError:
+                except OSError as e:
+                    pass_over(sub, e)
                     continue
                 if (dst.st_dev, dst.st_ino) not in above:
                     kept.append(d)
                     ancestors[sub] = above
             dirnames[:] = kept
         for name in filenames:
+            if name == ".git":
+                continue
             path = os.path.join(dirpath, name)
             try:
                 st = os.stat(path) if follow else os.lstat(path)
-            except OSError:
+            except OSError as e:
+                pass_over(path, e)
                 continue
             if stat.S_ISREG(st.st_mode):
                 out.append(path)
@@ -433,11 +520,11 @@ def _scanned_files(
 ) -> tuple[list[str], list[str]]:
     """The files the NOLINT scan reads, each path spelling once, and the
     filled-in headers. Every file, whatever its extension, since clang-tidy
-    reads any file a source includes, except editor and Finder files. The
-    header CMake fills in from each template <dir>/<path>.in,
-    <build>/<dir>/<path>, is scanned too, so that a directive in a template
-    is keyed by the code it covers once filled in. Without strict, as for
-    the checks that run before the NOLINT scan, a template without its
+    reads any file a source includes, except editor and Finder files and what
+    is named .git. The header CMake fills in from each template
+    <dir>/<path>.in, <build>/<dir>/<path>, is scanned too, so that a directive
+    in a template is keyed by the code it covers once filled in. Without
+    strict, as for the checks that run before the NOLINT scan, a template without its
     filled-in header is passed over, so that the scan stops on it where the
     original does."""
     spelled = {}
@@ -471,17 +558,18 @@ def _scanned_files(
 def _unvouched(root: str, scanned: list[str], generated: list[str]) -> list[str]:
     """The scanned files, filled-in headers aside, whose resolved path is not
     the resolved path of a regular file git tracks, as a file reached through
-    a directory symbolic link can be."""
-    tracked = set()
-    for p in git_paths(Path(root), "ls-files", "--recurse-submodules"):
-        full = os.path.join(root, p)
+    a directory symbolic link can be. The link can lead out of root, so the
+    tracked files are those of the whole repository, spelled from root as the
+    scanned ones are."""
+    up = git(Path(root), "rev-parse", "--show-cdup").removesuffix("\n")
+    top = os.path.join(root, up) if up else root
+    vouched = {os.path.realpath(p) for p in generated}
+    for p in git_paths(Path(top), "ls-files", "--recurse-submodules"):
+        full = os.path.join(top, p)
         if os.path.lexists(full) and not os.path.islink(full):
-            tracked.add(os.path.realpath(full))
-    gen = set(generated)
+            vouched.add(os.path.realpath(full))
     return sorted(
-        os.path.relpath(p, root)
-        for p in scanned
-        if p not in gen and os.path.realpath(p) not in tracked
+        os.path.relpath(p, root) for p in scanned if os.path.realpath(p) not in vouched
     )
 
 
@@ -509,10 +597,10 @@ def _analyze(
                     "write it with --update; see the hint below",
                     *update_hint,
                 )
-            cfg = _config_arg(a.config)
+            cfg = _option("config", a.config)
             die(
                 f"baseline {baseline} not found",
-                f"write it from the base commit with: {SELF} --update{cfg} --baseline {shlex.quote(baseline)} --root <base worktree> <its build directory>",
+                f"write it from the base commit with: {_self()} --update{cfg} --baseline {_shown(baseline)} --root <base worktree> <its build directory>",
             )
         base_version = ""
         for line in tt.lines_of(Path(baseline).read_bytes()):
@@ -530,12 +618,12 @@ def _analyze(
                 for line in update_hint:
                     print(line, file=sys.stderr)
                 return 1
-            _fallback_hint(a.config)
+            _fallback_hint(a)
             return 1
 
     # pre-commit sets PRE_COMMIT for every run, and PRE_COMMIT_REMOTE_NAME
     # only when a push runs the hook.
-    if os.environ.get("PRE_COMMIT") == "1" and os.environ.get("PRE_COMMIT_REMOTE_NAME"):
+    if _under_pre_commit() and os.environ.get("PRE_COMMIT_REMOTE_NAME"):
         to_ref = os.environ.get("PRE_COMMIT_TO_REF")
         if not to_ref:
             die(
@@ -553,8 +641,9 @@ def _analyze(
     guarded = list(dirs["sources"] + dirs["read"] + dirs["template-dirs"])
     # Under pre-commit, at push and at the manual stage alike, the working
     # tree must be HEAD, the commit a push sends; pre-commit has set unstaged
-    # changes to tracked files aside by then.
-    if os.environ.get("PRE_COMMIT") == "1":
+    # changes to tracked files aside by then, except with --all-files or
+    # --files and for a push that reaches a root commit.
+    if _under_pre_commit():
         unknown = "so whether the working tree is HEAD cannot be checked"
         status = _git_lines(
             root,
@@ -665,6 +754,7 @@ def _analyze(
         build_p / "compile_commands.json",
         [[cmake_command, build, "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]],
         Path(root),
+        without_repository(os.environ),
     )
 
     entries = tt.database_entries((build_p / "compile_commands.json").read_bytes())
@@ -737,7 +827,7 @@ def _analyze(
                 + b"\n"
             )
             sys.stderr.flush()
-            _fallback_hint(a.config)
+            _fallback_hint(a)
             return 1
 
     # --- NOLINT directives ----------------------------------------------------
@@ -745,7 +835,11 @@ def _analyze(
     scanned, _ = _scanned_files(root, build, dirs, config)
     scan = tt.NolintScan(bb, rb)
     for path in scanned:
-        scan.scan(os.fsencode(path), Path(path).read_bytes())
+        try:
+            content = Path(path).read_bytes()
+        except OSError as e:
+            die(f"cannot read {path}: {e.strerror}")
+        scan.scan(os.fsencode(path), content)
     if scan.errors:
         die(
             "malformed NOLINT directives:",
@@ -762,9 +856,9 @@ def _analyze(
     # run-clang-tidy exits nonzero when a source fails to compile; a count from
     # a partial run is not a baseline, so stop. It runs from DIR because it
     # reads the .clang-tidy of its working directory before analyzing.
-    result = run(
+    result = run_started(
         [
-            *_runner_command(runner),
+            *_runner_command(runner, tidy_path),
             "-clang-tidy-binary",
             tidy_path,
             "-p",
@@ -894,12 +988,21 @@ def _analyze(
         )
         # Written beside the baseline and moved over it, so that a failed
         # write leaves the old baseline whole.
-        fd, tmp = tempfile.mkstemp(
-            dir=os.path.dirname(os.path.abspath(baseline)), prefix=".cxx-check-hooks-"
+        tmp = os.path.join(
+            os.path.dirname(os.path.abspath(baseline)),
+            f".cxx-check-hooks-{secrets.token_hex(8)}",
         )
-        with os.fdopen(fd, "wb") as f:
-            f.write(content)
-        os.replace(tmp, baseline)
+        try:
+            # open() gives it the mode the umask gives a new file.
+            with open(tmp, "xb") as f:
+                f.write(content)
+            os.replace(tmp, baseline)
+        except BaseException as e:
+            if os.path.lexists(tmp):
+                os.unlink(tmp)
+            if isinstance(e, OSError):
+                die(f"cannot write {baseline}: {e.strerror}")
+            raise
         print(
             f"wrote {baseline}: {nwarnings} warnings, {ndirectives} NOLINT directives, clang-tidy: {version}"
         )

@@ -8,6 +8,8 @@ wheel from PyPI. Run with `-m slow`; they are deselected otherwise.
 from __future__ import annotations
 
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -207,3 +209,101 @@ def test_pre_commit_3_6_on_python_3_9(consumer, tmp_path):
     out = r.stdout.decode()
     assert r.returncode == 0, out
     assert "Passed" in out
+
+
+OTHER_REPOSITORY = """
+find_package(Git REQUIRED)
+foreach(args "init;-q;@HERE@/new" "-C;@HERE@;checkout;-q;v1" "-C;@HERE@;reset;-q;--hard;v1")
+  execute_process(COMMAND ${GIT_EXECUTABLE} ${args} COMMAND_ERROR_IS_FATAL ANY)
+endforeach()
+"""
+
+
+def state(root, env):
+    """What a git run in the wrong repository would change of root's."""
+    return [
+        sh(["git", *args], root, env).stdout
+        for args in (
+            ["rev-parse", "HEAD"],
+            ["symbolic-ref", "HEAD"],
+            ["for-each-ref", "refs/heads", "refs/tags"],
+            ["config", "--local", "--list"],
+            ["status", "--porcelain"],
+        )
+    ]
+
+
+def test_push_from_a_worktree_leaves_the_project_alone(consumer, tmp_path):
+    root, env, _, _ = consumer
+    other = tmp_path / "other"
+    other.mkdir()
+    write_files(other, {"f": "1"})
+    git_init(other, env)
+    sh(["git", "tag", "v1"], other, env)
+    sh(["git", "commit", "-q", "--allow-empty", "-m", "2"], other, env)
+    # The project has a tag of the same name, on a commit before the one pushed.
+    sh(["git", "tag", "v1", "HEAD~1"], root, env)
+    with open(root / "CMakeLists.txt", "a") as f:
+        f.write(OTHER_REPOSITORY.replace("@HERE@", str(other)))
+    sh(["git", "commit", "-q", "-am", "configure"], root, env)
+    remote = tmp_path / "remote.git"
+    sh(["git", "init", "-q", "--bare", remote], tmp_path, env)
+    sh(["git", "remote", "add", "origin", remote], root, env)
+    sh(["git", "push", "-q", "origin", "HEAD:main"], root, env)
+    assert pre_commit(root, env, "install").returncode == 0
+    tree = tmp_path / "wt"
+    sh(["git", "worktree", "add", "-q", "-b", "side", tree], root, env)
+    sh(["git", "submodule", "update", "-q", "--init"], tree, env)
+    sh(["cmake", "-S", tree, "-B", tree / "out-tidy", "-G", "Ninja"], tree, env)
+    sh(["git", "-C", other, "checkout", "-q", "main"], other, env)
+    sh(["git", "commit", "-q", "--allow-empty", "-m", "next"], tree, env)
+    before = state(root, env), state(tree, env)
+    r = sh(["git", "push", "origin", "side"], tree, env, check=False)
+    out = r.stdout.decode() + r.stderr.decode()
+    assert r.returncode == 0 and "clang-tidy baseline" in out, out
+    assert (state(root, env), state(tree, env)) == before
+    # The configure reached the other repository.
+    heads = [
+        sh(["git", "rev-parse", ref], other, env).stdout for ref in ("HEAD", "v1^{}")
+    ]
+    assert heads[0] == heads[1] and (other / "new" / ".git").is_dir()
+
+
+def test_advice_of_a_push_runs_where_the_user_is(consumer, tmp_path):
+    root, env, _, _ = consumer
+    assert pre_commit(root, env, "install").returncode == 0
+    remote = tmp_path / "remote.git"
+    sh(["git", "init", "-q", "--bare", remote], tmp_path, env)
+    sh(["git", "remote", "add", "origin", remote], root, env)
+    skip = dict(env, SKIP="clang-tidy-baseline")
+    sh(["git", "push", "-q", "origin", "HEAD:main"], root, skip)
+    base = tmp_path / "base"
+    sh(["git", "worktree", "add", "-q", base], root, env)
+    with open(root / "CMakeLists.txt", "a") as f:
+        f.write("target_compile_definitions(other PRIVATE CHANGED=1)\n")
+    sh(["git", "commit", "-q", "-am", "options"], root, env)
+    r = sh(["git", "push", "origin", "HEAD:main"], root, env, check=False)
+    out = (r.stdout + r.stderr).decode()
+    assert r.returncode != 0 and "compile options differ from the baseline" in out, out
+    sh(["git", "submodule", "update", "-q", "--init"], base, env)
+    configure = ["-G", "Ninja", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]
+    sh(["cmake", "-S", base, "-B", base / "b", *configure], base, env)
+    fill = {
+        "<dir's build directory>": base / "b",
+        "<this tree's build directory>": root / "out-tidy",
+        "<file>": tmp_path / "file.txt",
+        "<dir>": base,
+    }
+    # A shell whose PATH holds neither the hook's environment nor this one.
+    plain = os.pathsep.join(
+        x for x in env["PATH"].split(os.pathsep) if x != os.path.dirname(sys.executable)
+    )
+    for marker, code in (("--update --baseline <file>", 0), ("--check --baseline", 1)):
+        line = re.search(rf"(?m)^  (.*{marker}.*)$", out).group(1)
+        for k, v in fill.items():
+            line = line.replace(k, shlex.quote(str(v)))
+        r = sh(["sh", "-c", line], root / "inc", dict(env, PATH=plain), check=False)
+        said = r.stdout.decode() + r.stderr.decode()
+        assert r.returncode == code, (line, said)
+    # The tree it names is compared: its options differ from the base's.
+    assert "compile options differ from the baseline" in said

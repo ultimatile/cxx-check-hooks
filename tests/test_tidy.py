@@ -3,8 +3,11 @@ its messages."""
 
 from __future__ import annotations
 
+import contextlib
 import importlib.metadata
 import os
+import re
+import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -22,7 +25,7 @@ from conftest import (
     write_script,
 )
 
-from cxx_check_hooks import tidy
+from cxx_check_hooks import DEFAULT_CLANG_TIDY_PIN, common, tidy
 
 WITH_BIN = f"{BIN}{os.pathsep}{os.environ['PATH']}"
 
@@ -65,6 +68,7 @@ def test_no_wheel(built, monkeypatch, capsys):
         "uv run --no-project --with clang-tidy==<version>" in err
         and "cxx-check-tidy-baseline --check" in err
     )
+    assert f"else this hook's default, {DEFAULT_CLANG_TIDY_PIN};" in err
     code, err = in_process(
         built, monkeypatch, capsys, "--update", env={"PRE_COMMIT": "1"}
     )
@@ -170,7 +174,8 @@ def test_runner_message_for_a_wheel_without_one(built, monkeypatch, capsys, tmp_
     assert "ships no run-clang-tidy.py" not in err
     assert "run with the pinned clang-tidy:" in err
     assert "finds a runner only if its wheel ships run-clang-tidy.py" in err
-    # Count mode reads no wheel, so it gives the same advice.
+    # Count mode runs no wheel, but its message tells the same of the one
+    # installed, which ships a runner.
     code, err = in_process(built, monkeypatch, capsys, env={"CLANG_TIDY": str(other)})
     assert code == 1 and "run-clang-tidy not found" in err
     assert "finds a runner only if its wheel ships run-clang-tidy.py" in err
@@ -288,6 +293,41 @@ def test_missing_directories(built, monkeypatch, capsys, tmp_path):
     assert code == 0, capsys.readouterr().err
 
 
+def test_runner_message_names_the_wheel_in_every_mode(
+    built, monkeypatch, capsys, tmp_path
+):
+    other = version_printer(tmp_path / "other" / "clang-tidy")
+    home = tmp_path / "no-runner"
+    home.mkdir()
+    monkeypatch.setattr(tidy, "_wheel_home", lambda: ("22.1.7", str(home)))
+    monkeypatch.setenv("PATH", git_only_path(tmp_path))
+    env = {"CLANG_TIDY": str(other)}
+    for args in ((), ("--update", "--baseline", str(tmp_path / "x.txt"))):
+        code, err = in_process(built, monkeypatch, capsys, *args, env=env)
+        assert code == 1 and "run-clang-tidy not found" in err
+        assert "clang-tidy wheel, 22.1.7, ships no run-clang-tidy.py" in err
+    # A clang-tidy that is not there: each mode's advice names the wheel.
+    monkeypatch.undo()
+    monkeypatch.setattr(tidy, "_wheel_home", lambda: ("22.1.7", str(home)))
+    env = {"CLANG_TIDY": "/no/clang-tidy"}
+    for args in ((), ("--update", "--baseline", str(tmp_path / "x.txt"))):
+        code, err = in_process(built, monkeypatch, capsys, *args, env=env)
+        assert code == 1 and "clang-tidy not found: /no/clang-tidy" in err
+        assert "the installed clang-tidy wheel is 22.1.7" in err
+    code, err = in_process(built, monkeypatch, capsys, "--check", env=env)
+    assert f"the installed clang-tidy wheel is {wheel_version()}" in err
+
+
+@pytest.mark.parametrize("var", ["CPLUS_INCLUDE_PATH", "C_INCLUDE_PATH", "CPATH"])
+def test_failing_clang_tidy_names_each_variable(built, tmp_path, var):
+    env = dict(built.env, CLANG_TIDY=str(fake_clang_tidy(built)))
+    for v in ("CPLUS_INCLUDE_PATH", "C_INCLUDE_PATH", "CPATH"):
+        env.pop(v, None)
+    env[var] = "/nowhere"
+    r = built.port_tidy("--baseline", str(tmp_path / "x.txt"), env=env)
+    assert r.returncode == 1 and f"{var} is set, which makes" in r.stderr.decode()
+
+
 def test_failing_clang_tidy_names_include_variables(built, tmp_path):
     p = built
     d = tmp_path / "wrapped"
@@ -338,10 +378,11 @@ def test_fallback_advice(built):
     r = p.port_tidy("--check", "--baseline", o)
     err = r.stderr.decode()
     assert r.returncode == 1 and "compile options differ from the baseline" in err
-    assert (
-        "To compare in this environment" in err
-        and "cxx-check-tidy-baseline --update --baseline <file>" in err
-    )
+    # Started as a module, the script is not a command of its own.
+    me = f"{shlex.quote(sys.executable)} -m cxx_check_hooks.tidy"
+    assert "To compare in this environment" in err
+    assert f"  {me} --update --baseline <file> --root <dir> " in err
+    assert f"  {me} --check --baseline <file> <this tree's" in err
     assert "intel" not in err and "CONTRIBUTING" not in err
     assert "git -C <dir> submodule update --init --recursive" in err
     # The steps carry the run's --config, as does the advice for a baseline
@@ -355,6 +396,19 @@ def test_fallback_advice(built):
         "--check", "--config", "alt.toml", "--baseline", p.tmp / "no.txt"
     ).stderr
     assert b"--update --config alt.toml --baseline " in err
+    # Its second run carries the run's --root, as both do for a mismatch of
+    # the version.
+    root = shlex.quote(str(p.root))
+    err = p.port_tidy("--check", "--baseline", o, "--root", p.root, "build").stderr
+    assert f"--check --baseline <file> --root {root} <this".encode() in err
+    o.write_bytes(o.read_bytes().replace(b"version\tLLVM", b"version\tnot LLVM"))
+    err = p.port_tidy(
+        "--check", "--config", "alt.toml", "--baseline", o, "--root", p.root, "build"
+    ).stderr
+    assert (
+        f"--check --config alt.toml --baseline <file> --root {root} <this".encode()
+        in err
+    )
 
 
 def test_help():
@@ -468,3 +522,438 @@ def test_overlapping_template_dirs_scan_each_header_once(project):
     r = p.port_tidy("--update", "--baseline", p.tmp / "two.txt")
     assert r.returncode == 0, r.stderr.decode()
     assert (p.tmp / "one.txt").read_bytes() == (p.tmp / "two.txt").read_bytes()
+
+
+def test_hints_carry_the_root(built):
+    p = built
+    base = p.root / ".clang-tidy-baseline"
+    assert p.port_tidy("--update").returncode == 0
+    base.write_bytes(base.read_bytes().replace(b"\tLLVM version", b"\tnot LLVM"))
+    err = p.port_tidy("--check", "--root", ".", "build").stderr
+    assert b"cxx-check-tidy-baseline --update --root . build" in err
+    # pre-commit runs the hook in the top directory, not where the user is.
+    env = dict(p.env, PRE_COMMIT="1")
+    err = p.port_tidy("--check", "--root", ".", "build", env=env).stderr.decode()
+    root = os.path.realpath(p.root)
+    assert f"--update --root {shlex.quote(root)} {shlex.quote(root)}/build" in err
+
+
+def console_script():
+    script = BIN / "cxx-check-tidy-baseline"
+    if not script.exists():
+        skip_unless_required("the console script is not installed in this environment")
+    return script
+
+
+def advised(err: str, marker: str) -> str:
+    """The command of err's line that holds marker."""
+    return next(x for x in err.splitlines() if marker in x).strip()
+
+
+@pytest.mark.parametrize("started", ["by name", "by path", "as a module"])
+def test_advised_commands_run_as_printed(built, started):
+    p = built
+    script = console_script()
+    home = p.tmp / "base tree"
+    shutil.copytree(p.root, home, ignore=shutil.ignore_patterns("build"))
+    p.configure(source=home)
+    o = p.tmp / "o.txt"
+    path = p.env["PATH"] if started != "by path" else path_without_bin(p)
+    env = dict(p.env, PATH=path)
+    command = {
+        "by name": [script.name],
+        "by path": [script],
+        "as a module": [sys.executable, "-m", "cxx_check_hooks.tidy"],
+    }[started]
+    if started == "by name":
+        command = ["sh", "-c", f'exec {script.name} "$@"', "sh"]
+    clang = {"CLANG_TIDY": str(wheel_binary())}
+    env.update(clang)
+    assert sh([*command, "--update", "--baseline", o], p.root, env)
+    o.write_bytes(o.read_bytes().replace(b"version\tLLVM", b"version\tnot LLVM"))
+    err = sh([*command, "--check", "--baseline", o], p.root, env, check=False).stderr
+    assert b"To compare in this environment" in err
+    base = p.tmp / "base.txt"
+    fill = {
+        "<file>": shlex.quote(str(base)),
+        "<dir>": shlex.quote(str(home)),
+        "<dir's build directory>": shlex.quote(str(home / "build")),
+        "<this tree's build directory>": shlex.quote(str(p.root / "build")),
+    }
+    for marker in ("--update --baseline", "--check --baseline"):
+        line = advised(err.decode(), f"{marker} <file>")
+        for k in sorted(fill, key=len, reverse=True):
+            line = line.replace(k, fill[k])
+        r = sh(["sh", "-c", line], p.root, env, check=False)
+        assert r.returncode == 0, (line, r.stderr.decode())
+    by_hand = p.tmp / "by-hand.txt"
+    args = ["--update", "--baseline", by_hand, "--root", home, home / "build"]
+    sh([*command, *args], p.root, env)
+    assert base.read_bytes() == by_hand.read_bytes()
+    # So does the advice for a baseline that is not written yet.
+    missing = p.tmp / "missing.txt"
+    err = sh(
+        [*command, "--check", "--baseline", missing], p.root, env, check=False
+    ).stderr.decode()
+    line = advised(err, "write it from the base commit with: ").split("with: ", 1)[1]
+    line = line.replace("<base worktree>", shlex.quote(str(home)))
+    line = line.replace("<its build directory>", shlex.quote(str(home / "build")))
+    r = sh(["sh", "-c", line], p.root, env, check=False)
+    assert r.returncode == 0, (line, r.stderr.decode())
+    assert missing.read_bytes() == by_hand.read_bytes()
+
+
+def path_without_bin(p) -> str:
+    """p's PATH without this environment's bin."""
+    return os.pathsep.join(x for x in p.env["PATH"].split(os.pathsep) if Path(x) != BIN)
+
+
+def test_self_under_another_install_first_on_path(monkeypatch, tmp_path):
+    other = write_script(tmp_path / "bin" / tidy.SELF, "#!/bin/sh\n")
+    monkeypatch.setenv("PATH", str(other.parent))
+    monkeypatch.delenv("PRE_COMMIT", raising=False)
+    mine = write_script(tmp_path / "my env" / tidy.SELF, "#!/bin/sh\n")
+    monkeypatch.setattr(sys, "argv", [str(mine)])
+    assert tidy._self() == shlex.quote(str(mine))
+    monkeypatch.setattr(sys, "argv", [str(other)])
+    assert tidy._self() == tidy.SELF
+    # Under pre-commit PATH holds the hook's environment, not the user's.
+    monkeypatch.setenv("PRE_COMMIT", "1")
+    assert tidy._self() == shlex.quote(str(other))
+
+
+@pytest.mark.parametrize("mode", ["--check", "--update"])
+def test_missing_baseline_directory(built, mode):
+    p = built
+    toml = p.root / ".cxx-check-hooks.toml"
+    toml.write_text(toml.read_text() + 'baseline = "ci/base.txt"\n')
+    r = p.port_tidy(mode)
+    err = r.stderr.decode()
+    assert r.returncode == 1 and f"{p.root.resolve()}/ci of the baseline" in err, err
+    r = p.port_tidy(mode, "--baseline", "gone/x.txt")
+    assert r.returncode == 1 and b"/gone of the baseline does not exist" in r.stderr
+    assert p.port_tidy().returncode == 0  # count mode reads no baseline
+
+
+def pin_refuses(p, *args, cwd=None):
+    """The port, with a clang-tidy other than the pinned one, refuses args."""
+    env = dict(p.env, CLANG_TIDY=str(fake_clang_tidy(p)))
+    for mode in ("--update", "--check"):
+        r = p.port_tidy(mode, *args, env=env, cwd=cwd)
+        err = r.stderr.decode()
+        assert r.returncode == 1, err
+        assert "needs a clang-tidy printing the pinned version line" in err, err
+    assert not (p.root / ".clang-tidy-baseline").exists()
+
+
+def test_configured_baseline_through_a_link(built):
+    p = built
+    link = p.tmp / "lnk"
+    os.symlink(p.root, link)
+    pin_refuses(p, "--baseline", link / ".clang-tidy-baseline")
+    pin_refuses(p, "--baseline", link / ".clang-tidy-baseline", cwd=link)
+    pin_refuses(p, "--baseline", ".clang-tidy-baseline", cwd=link)
+    pin_refuses(p, "--baseline", link / ".." / "lnk" / ".clang-tidy-baseline")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="needs names in any letter case")
+def test_configured_baseline_in_another_letter_case(built):
+    p = built
+    pin_refuses(p, "--baseline", p.root / ".Clang-Tidy-Baseline")
+    pin_refuses(p, "--baseline", p.tmp / "FX" / ".clang-tidy-baseline")
+
+
+def test_dangling_baseline_links(built):
+    p = built
+    real = p.root / "real.txt"
+    os.symlink("real.txt", p.root / "alias.txt")
+    toml = p.root / ".cxx-check-hooks.toml"
+    toml.write_text(toml.read_text() + 'baseline = "alias.txt"\n')
+    pin_refuses(p, "--baseline", real)
+    pin_refuses(p, "--baseline", p.root / "alias.txt")
+
+
+@pytest.mark.parametrize("other", ["sub/.clang-tidy-baseline", "another.txt"])
+def test_another_baseline_is_not_the_configured_one(built, other):
+    p = built
+    (p.root / "sub").mkdir()
+    args = ["--update", "--baseline", p.root / other]
+    env = dict(p.env, CLANG_TIDY=str(fake_clang_tidy(p)))
+    r = p.port_tidy(*args, env=env)
+    assert b"printing the pinned version line" not in r.stderr
+    assert b"clang-tidy failed" in r.stderr
+
+
+@pytest.mark.parametrize("existing", [None, 0o664, 0o600])
+@pytest.mark.parametrize("umask, mode", [("022", 0o644), ("002", 0o664)])
+def test_baseline_mode(built, umask, mode, existing):
+    p = built
+    base = p.root / ".clang-tidy-baseline"
+    if existing is not None:
+        base.write_text("")
+        base.chmod(existing)
+    run = [sys.executable, "-m", "cxx_check_hooks.tidy", "--update"]
+    sh(["sh", "-c", f'umask {umask}; exec "$@"', "sh", *run], p.root, p.env)
+    assert base.stat().st_mode & 0o777 == mode
+
+
+@contextlib.contextmanager
+def failing(path, error):
+    """A file created and written in part, whose writing then raises."""
+    with open(path, "xb") as f:
+        f.write(b"part")
+        raise error
+        yield f
+
+
+@pytest.mark.parametrize("error", [OSError(28, "No space left"), KeyboardInterrupt()])
+@pytest.mark.parametrize("at", ["write", "replace"])
+def test_unfinished_update(built, monkeypatch, capsys, at, error):
+    p = built
+    assert p.port_tidy("--update").returncode == 0
+    base = p.root / ".clang-tidy-baseline"
+    before = base.read_bytes()
+
+    def fail(*args):
+        raise error
+
+    if at == "write":
+        monkeypatch.setattr(
+            tidy, "open", lambda path, mode: opened(path, mode, error), raising=False
+        )
+    else:
+        monkeypatch.setattr(tidy.os, "replace", fail)
+    if isinstance(error, KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            in_process(p, monkeypatch, capsys, "--update")
+    else:
+        code, err = in_process(p, monkeypatch, capsys, "--update")
+        assert code == 1 and f"cannot write {base}: No space left" in err
+    assert base.read_bytes() == before
+    assert not list(p.root.glob(".cxx-check-hooks-*"))
+
+
+def opened(path, mode, error):
+    return failing(path, error) if mode == "xb" else open(path, mode)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="chflags is macOS's")
+def test_update_over_a_file_that_cannot_be_replaced(built):
+    p = built
+    assert p.port_tidy("--update").returncode == 0
+    base = p.root / ".clang-tidy-baseline"
+    before = base.read_bytes()
+    sh(["chflags", "uchg", base], p.root, p.env)
+    try:
+        r = p.port_tidy("--update")
+        assert r.returncode == 1 and b"cannot write" in r.stderr
+        assert b"Traceback" not in r.stderr
+    finally:
+        sh(["chflags", "nouchg", base], p.root, p.env)
+    assert base.read_bytes() == before
+    assert not list(p.root.glob(".cxx-check-hooks-*"))
+
+
+BROKEN = [
+    (b"#!/no/such/interpreter\n", "No such file or directory"),
+    (b"\x7fELF" + b"\0" * 60, "Exec format error"),
+]
+
+
+@pytest.mark.parametrize("content, cause", BROKEN)
+@pytest.mark.parametrize("tool", ["clang-tidy", "run-clang-tidy"])
+def test_tool_that_cannot_be_started(built, tool, content, cause):
+    p = built
+    clang_tidy = fake_clang_tidy(p)
+    d = clang_tidy.parent
+    (d / tool).write_bytes(content)
+    env = dict(p.env, CLANG_TIDY=str(clang_tidy))
+    r = p.port_tidy("--baseline", str(p.tmp / "x.txt"), env=env)
+    err = r.stderr.decode()
+    assert r.returncode == 1 and "Traceback" not in err, err
+    assert f"{d / tool} could not be started: {cause}" in err, err
+    missing = "the interpreter its first line names may be missing" in err
+    assert missing == content.startswith(b"#!")
+
+
+def test_wheel_binary_without_execute_permission(built, monkeypatch, capsys, tmp_path):
+    lone = version_printer(tmp_path / "data" / "bin" / "clang-tidy")
+    write_script(lone.parent / "run-clang-tidy.py", "")
+    lone.chmod(0o644)
+    monkeypatch.setattr(tidy, "_wheel", lambda: (wheel_version(), lone))
+    code, err = in_process(built, monkeypatch, capsys, "--check")
+    assert code == 1 and f"{lone} could not be started: Permission denied" in err
+
+
+def test_wheel_version_of_four_parts(built, monkeypatch, capsys):
+    release = wheel_version()
+    monkeypatch.setattr(tidy, "_wheel", lambda: (f"{release}.1", wheel_binary()))
+    code, err = in_process(built, monkeypatch, capsys, "--update")
+    assert code == 0, err
+
+
+def wheel_binary():
+    dist = importlib.metadata.distribution("clang-tidy")
+    return Path(dist.locate_file("clang_tidy/data/bin/clang-tidy"))
+
+
+def test_runner_command(monkeypatch, tmp_path):
+    home = tmp_path / "data" / "bin"
+    other = tmp_path / "other"
+    for d in (home, other):
+        for name in ("clang-tidy", "run-clang-tidy.py", "run-clang-tidy"):
+            write_script(d / name, "#!/bin/sh\n")
+    monkeypatch.setattr(tidy, "_wheel_home", lambda: ("1.2.3", str(home)))
+
+    def command(tool, runner):
+        return tidy._runner_command(str(runner), str(tool))
+
+    own = home / "run-clang-tidy.py"
+    assert command(home / "clang-tidy", own) == [sys.executable, str(own)]
+    for tool, runner in (
+        (home / "clang-tidy", home / "run-clang-tidy"),
+        (home / "clang-tidy", other / "run-clang-tidy.py"),
+        (other / "clang-tidy", own),
+        (other / "clang-tidy", other / "run-clang-tidy.py"),
+    ):
+        assert command(tool, runner) == [str(runner)]
+    monkeypatch.setattr(tidy, "_wheel_home", lambda: None)
+    assert command(home / "clang-tidy", own) == [str(own)]
+
+
+def test_without_repository():
+    kept = {"GIT_CONFIG_COUNT": "1", "GIT_EXEC_PATH": "/x", "PATH": "/bin"}
+    named = dict.fromkeys(common.REPOSITORY_VARIABLES, "x")
+    assert len(named) == 7
+    assert common.without_repository({**kept, **named}) == kept
+
+
+def test_cmake_gets_no_repository_variable(built):
+    p = built
+    d = p.tmp / "logged"
+    cmake = write_script(
+        d / "cmake",
+        f'#!/bin/sh\nenv > {p.tmp}/cmake.env\nexec {shutil.which("cmake")} "$@"\n',
+    )
+    cache = p.root / "build/CMakeCache.txt"
+    text = re.sub(
+        r"(?m)^CMAKE_COMMAND:INTERNAL=.*$",
+        f"CMAKE_COMMAND:INTERNAL={cmake}",
+        cache.read_text(),
+    )
+    cache.write_text(text)
+    git_init(p.root, p.env)
+    env = dict(p.env, GIT_DIR=str(p.root / ".git"), GIT_CONFIG_COUNT="0")
+    r = p.port_tidy("build", env=env)
+    assert r.returncode == 0, r.stderr.decode()
+    seen = (p.tmp / "cmake.env").read_text()
+    assert "GIT_DIR=" not in seen and "GIT_CONFIG_COUNT=0" in seen
+
+
+def test_top_level_ending_in_a_space(built):
+    # With a configured sibling of the trimmed name, the hook must not write
+    # there.
+    p = built
+    git_init(p.root, p.env)
+    spaced = p.tmp / "fx "
+    shutil.copytree(p.root, spaced, ignore=shutil.ignore_patterns("build"))
+    p.configure(source=spaced)
+    r = p.port_tidy("--update", cwd=spaced)
+    err = r.stderr.decode()
+    assert r.returncode == 1 and "was configured from" in err, err
+    assert not (p.root / ".clang-tidy-baseline").exists()
+    assert not (spaced / ".clang-tidy-baseline").exists()
+
+
+def test_pushed_annotated_tag(built, monkeypatch, capsys):
+    p = built
+    (p.root / ".gitignore").write_text("build/\n")
+    git_init(p.root, p.env)
+    sh(["git", "tag", "-a", "v1", "-m", "v1"], p.root, p.env)
+    tag = sh(["git", "rev-parse", "v1"], p.root, p.env).stdout.decode().strip()
+    env = {"PRE_COMMIT_REMOTE_NAME": "origin", "PRE_COMMIT_TO_REF": tag}
+    code, err = as_hook(p, monkeypatch, capsys, **env)
+    assert code == 0, err
+
+
+def test_untracked_file_in_a_submodule_is_none_of_the_status(
+    built, monkeypatch, capsys
+):
+    # git status is not asked about files untracked in a submodule outside the
+    # directories the analysis reads.
+    p = built
+    dep = p.tmp / "dep"
+    (dep / "include").mkdir(parents=True)
+    (dep / "include/d.hpp").write_text("#pragma once\n")
+    git_init(dep, p.env)
+    (p.root / ".gitignore").write_text("build/\n")
+    git_init(p.root, p.env)
+    sh(["git", "submodule", "add", "-q", dep, "external/dep"], p.root, p.env)
+    sh(["git", "commit", "-q", "-m", "dep"], p.root, p.env)
+    (p.root / "external/dep/stray.txt").write_text("")
+    code, err = as_hook(p, monkeypatch, capsys)
+    assert code == 0, err
+
+
+def test_update_names_untracked_files_once(built):
+    p = built
+    (p.root / ".gitignore").write_text("build/\n")
+    git_init(p.root, p.env)
+    p.write({"include/fixture/new.hpp": "#pragma once\n"})
+    r = p.port_tidy("--update")
+    assert r.returncode == 1 and r.stderr.count(b"include/fixture/new.hpp") == 1
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        'read = ["./include"]\ntemplate-dirs = ["include"]',
+        'read = ["include/", "include//fixture"]\ntemplate-dirs = ["./include"]',
+        'read = ["include"]\ntemplate-dirs = ["include", "./include/fixture/"]',
+    ],
+)
+def test_overlapping_spellings_write_one_baseline(built, keys):
+    p = built
+    one, two = p.tmp / "one.txt", p.tmp / "two.txt"
+    assert p.port_tidy("--update", "--baseline", one).returncode == 0
+    (p.root / ".cxx-check-hooks.toml").write_text(
+        f'[clang-tidy]\nbuild-dir = "build"\nsources = ["./source/"]\n{keys}\n'
+    )
+    r = p.port_tidy("--update", "--baseline", two)
+    assert r.returncode == 0, r.stderr.decode()
+    assert one.read_bytes() == two.read_bytes()
+
+
+def test_misspelled_directory_of_another_tree(built):
+    p = built
+    tree = p.tmp / "tree"
+    tree.mkdir()
+    (tree / ".cxx-check-hooks.toml").write_text(
+        '[clang-tidy]\nbuild-dir = "build"\nsources = ["source"]\nread = ["Include"]\n'
+    )
+    r = p.port_tidy("--root", p.root, p.root / "build", cwd=tree)
+    err = r.stderr.decode()
+    assert r.returncode == 1 and "`read` entry Include spells Include" in err, err
+    assert "holds include (" in err
+
+
+def test_command_run_in_a_missing_directory(tmp_path, capsys):
+    err = stops(capsys, common.run_started, ["git", "--version"], tmp_path / "gone")
+    assert (
+        f"git could not be started: No such file or directory: {tmp_path}/gone" in err
+    )
+    assert "interpreter" not in err
+
+
+def test_same_place(tmp_path):
+    (tmp_path / "d").mkdir()
+    (tmp_path / "e").mkdir()
+    os.symlink("d", tmp_path / "lnk")
+    base = str(tmp_path / "d" / "base.txt")
+    for same in ("d/base.txt", "lnk/base.txt", "d/Base.TXT", "e/../d/base.txt"):
+        assert tidy._same_place(str(tmp_path / same), base), same
+    for other in ("e/base.txt", "d/other.txt", "gone/base.txt"):
+        assert not tidy._same_place(str(tmp_path / other), base), other
+    # A missing directory is the same only as itself.
+    gone = str(tmp_path / "gone" / "base.txt")
+    assert tidy._same_place(gone, gone)

@@ -7,7 +7,9 @@
 # come from .cxx-check-hooks.toml; the compile database is checked for a
 # rewrite instead of being removed first, and generated headers are removed,
 # where a project needs it, by its own configure commands; a version mismatch
-# is reported on every run that checks headers.
+# is reported on every run that checks headers; a line git prints on stderr
+# while listing untracked files also stops the check; an include-what-you-use
+# that cannot be started stops it with a message.
 """Check a project's headers with include-what-you-use (IWYU).
 
 Usage: cxx-check-iwyu [--config FILE]
@@ -28,7 +30,8 @@ the standard library the build uses rather than one of its own.
 IWYU reads the working tree, which pre-commit has reduced to what is staged,
 except for files git does not track and for submodules. So the check first
 stops when a file under an `untracked` directory is not tracked, editor and
-Finder files (*~, *.swp, *.swo, #*#, .#*, .DS_Store) aside, when a
+Finder files (*~, *.swp, *.swo, #*#, .#*, .DS_Store) aside, when git warns
+while listing one, as of a directory it cannot read, when a
 configured submodule is checked out at a commit other than the one the index
 records or has edited files, or when a sparse checkout leaves out a header.
 """
@@ -43,7 +46,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .common import (
-    containing_submodule,
     die,
     env_without_git_locals,
     find_executable,
@@ -53,6 +55,8 @@ from .common import (
     refresh_database,
     run,
     run_checked,
+    run_started,
+    split_submodule,
     untracked,
 )
 from .config import IwyuConfig, check_iwyu_paths, load_iwyu
@@ -107,7 +111,7 @@ def checked_compile_options(config: IwyuConfig, root: Path, database: Path):
 
 
 def iwyu_version(iwyu: str) -> str:
-    words = run([iwyu, "--version"], Path.cwd()).stdout.split()
+    words = run_started([iwyu, "--version"], Path.cwd()).stdout.split()
     return words[1] if len(words) > 1 else "unknown"
 
 
@@ -118,13 +122,9 @@ def mapping_entries(config: IwyuConfig, root: Path) -> list:
     run in that submodule."""
     entries = []
     for m in config.map_headers:
-        sub = containing_submodule(root, m.dir)
-        if sub is None:
-            listed = git_paths(root, "ls-files", "--", m.dir)
-            under = m.dir
-        else:
-            under = os.path.relpath(m.dir, sub)
-            listed = git_paths(root, "ls-files", "--", under, cwd=root / sub)
+        sub, under = split_submodule(root, m.dir)
+        where = None if sub is None else root / sub
+        listed = git_paths(root, "ls-files", "--", under, cwd=where)
         own = m.to.strip('<>"')
         found = 0
         for p in listed:

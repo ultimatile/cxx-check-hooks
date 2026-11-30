@@ -129,3 +129,123 @@ def test_missing_file(tmp_path, capsys):
 def test_missing_table(tmp_path, capsys):
     root = write(tmp_path, "[clang-tidy]\nsources = []\n")
     assert "has no [iwyu] table" in stops(capsys, c.load_iwyu, root)
+
+
+# Every key whose entries name something in the tree, as (table, key).
+TREE_KEYS = [
+    ("iwyu", "headers"),
+    ("iwyu", "sources"),
+    ("iwyu", "untracked"),
+    ("iwyu", "submodules"),
+    ("iwyu", "dir"),
+    ("clang-tidy", "sources"),
+    ("clang-tidy", "read"),
+    ("clang-tidy", "template-dirs"),
+]
+
+
+def with_entry(table, key, entry):
+    """MINIMAL with entry as the only one of key of table."""
+    if key == "dir":
+        return (
+            MINIMAL
+            + f'\n[[iwyu.map-headers]]\ndir = "{entry}"\nsuffix = ".h"\nto = "<h>"\n'
+        )
+    head, tail = MINIMAL.split("[clang-tidy]\n")
+    tables = {"iwyu": head, "clang-tidy": tail}
+    lines = [x for x in tables[table].split("\n") if not x.startswith(f"{key} =")]
+    tables[table] = "\n".join([*lines[:-1], f'{key} = ["{entry}"]', ""])
+    return f"{tables['iwyu']}\n[clang-tidy]\n{tables['clang-tidy']}"
+
+
+def loaded(tmp_path, table, key, entry):
+    root = write(tmp_path, with_entry(table, key, entry))
+    if key == "dir":
+        return c.load_iwyu(root).map_headers[0].dir
+    cfg = c.load_iwyu(root) if table == "iwyu" else c.load_tidy(root)
+    return getattr(cfg, key.replace("-", "_"))[0]
+
+
+def load_either(tmp_path, table, key, entry):
+    return lambda: loaded(tmp_path, table, key, entry)
+
+
+@pytest.mark.parametrize("table, key", TREE_KEYS)
+@pytest.mark.parametrize(
+    "entry, read",
+    [("a/b", "a/b"), ("./a/b", "a/b"), ("a//b", "a/b"), ("a/./b", "a/b"), ("a/", "a")],
+)
+def test_spellings_of_a_tree_key(tmp_path, table, key, entry, read):
+    assert loaded(tmp_path, table, key, entry) == read
+
+
+@pytest.mark.parametrize("table, key", TREE_KEYS)
+@pytest.mark.parametrize(
+    "entry",
+    ["/a", "//a", "..", "../a", "a/../b", "a/..", "a/.", "a/./", "a/.//", "./."],
+)
+def test_refused_spellings_of_a_tree_key(tmp_path, capsys, table, key, entry):
+    err = stops(capsys, load_either(tmp_path, table, key, entry))
+    assert f"`{key}` entry {entry} must be relative" in err, err
+
+
+@pytest.mark.parametrize("table, key", TREE_KEYS)
+def test_empty_tree_key(tmp_path, capsys, table, key):
+    err = stops(capsys, load_either(tmp_path, table, key, ""))
+    assert f"`{key}` holds an empty entry" in err, err
+
+
+@pytest.mark.parametrize("entry", [".", "./"])
+@pytest.mark.parametrize("table, key", TREE_KEYS)
+def test_the_tree_itself(tmp_path, capsys, table, key, entry):
+    if table == "iwyu":
+        assert loaded(tmp_path, table, key, entry) == "."
+    else:
+        err = stops(capsys, load_either(tmp_path, table, key, entry))
+        assert f"`{key}` must not hold `.`" in err, err
+
+
+@pytest.mark.parametrize("key", ["build-dir", "baseline"])
+def test_empty_tidy_path(tmp_path, capsys, key):
+    root = write(tmp_path, MINIMAL + f'{key} = ""\n')
+    assert f"`{key}` must not be empty" in stops(capsys, c.load_tidy, root)
+
+
+def test_build_dir_and_baseline_keep_their_spelling(tmp_path):
+    root = write(tmp_path, MINIMAL + 'build-dir = "../b/."\nbaseline = "./x//y"\n')
+    t = c.load_tidy(root)
+    assert (t.build_dir, t.baseline) == ("../b/.", "./x//y")
+
+
+@pytest.mark.parametrize(
+    "text, says",
+    [
+        (MINIMAL + "bogus = 1\n", "[clang-tidy] has unknown key `bogus`"),
+        (
+            MINIMAL + '\n[[iwyu.map-headers]]\ndirs = "x"\n',
+            "[iwyu.map-headers] has unknown key `dirs`",
+        ),
+        (
+            MINIMAL.replace('headers = ["include"]', 'headers = ["include", 1]'),
+            "`headers` must be an array of strings",
+        ),
+    ],
+)
+def test_errors_in_each_table(tmp_path, capsys, text, says):
+    root = write(tmp_path, text)
+    load = c.load_tidy if "[clang-tidy]" in says else c.load_iwyu
+    assert says in stops(capsys, load, root)
+
+
+def test_configuration_that_is_no_file(tmp_path, capsys):
+    (tmp_path / c.CONFIG_NAME).mkdir()
+    err = stops(capsys, c.load_tidy, tmp_path)
+    assert f"{tmp_path / c.CONFIG_NAME} could not be read: Is a directory" in err
+    err = stops(capsys, c.load_iwyu, tmp_path, str(tmp_path))
+    assert f"configuration {tmp_path} could not be read: Is a directory" in err
+
+
+def test_configuration_that_is_not_utf_8(tmp_path, capsys):
+    (tmp_path / c.CONFIG_NAME).write_bytes(MINIMAL.encode() + b"# caf\xe9\n")
+    err = stops(capsys, c.load_tidy, tmp_path)
+    assert f"configuration {tmp_path / c.CONFIG_NAME} is not UTF-8" in err

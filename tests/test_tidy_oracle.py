@@ -9,6 +9,7 @@ the port only, where it deliberately departs from the original.
 
 from __future__ import annotations
 
+import importlib.metadata
 import os
 import shutil
 import sys
@@ -20,8 +21,11 @@ from conftest import (
     fake_git,
     git_init,
     need,
+    needs_permissions,
+    permissions,
     sh,
     skip_unless_required,
+    write_files,
     write_script,
 )
 
@@ -720,3 +724,321 @@ def test_failing_untracked_listing_stops_update(committed):
     o, q = update_both(p, env=env)
     assert o.returncode != 0 and not (p.tmp / "oracle.txt").exists()
     assert q.returncode != 0 and not (p.tmp / "port.txt").exists()
+
+
+@needs_permissions
+@pytest.mark.parametrize("in_git", [False, True])
+@pytest.mark.parametrize("mode", [0o000, 0o311])
+@pytest.mark.parametrize("where", ["include/fixture", "source"])
+def test_unreadable_directory_stops(project, where, mode, in_git):
+    p = project("tidy/basic")
+    p.write({f"{where}/locked/x.hpp": "#pragma once\n"})
+    if in_git:
+        (p.root / ".gitignore").write_text("build/\n")
+        git_init(p.root, p.env)
+    p.configure()
+    locked = p.root / where / "locked"
+    with permissions(locked, mode):
+        assert_both_stop(p, b"Permission denied", b"cannot read")
+        assert str(locked).encode() in p.port_tidy("build").stderr
+        assert not (p.tmp / "port.txt").exists()
+
+
+@needs_permissions
+def test_unreadable_file_stops(project):
+    p = project("tidy/basic")
+    p.write({"include/fixture/locked.hpp": "#pragma once\n"})
+    p.configure()
+    with permissions(p.root / "include/fixture/locked.hpp", 0):
+        assert_both_stop(p, b"locked.hpp", b"cannot read ")
+        assert b"Traceback" not in p.port_tidy("build").stderr
+
+
+def test_links_to_nothing_are_passed_over(project):
+    p = project("tidy/basic")
+    for d in ("include/fixture", "source"):
+        os.symlink("gone", p.root / d / "dangling")
+    p.configure()
+    assert_same_update(p)
+
+
+@needs_permissions
+@pytest.mark.parametrize("link", ["l.hpp", "dir"])
+def test_port_alone_stops_on_a_link_it_may_not_follow(project, link):
+    p = project("tidy/basic")
+    p.write({"locked/sub/x.hpp": "#pragma once\n"})
+    target = "../../locked/sub/x.hpp" if link == "l.hpp" else "../../locked/sub"
+    os.symlink(target, p.root / "include/fixture" / link)
+    p.configure()
+    with permissions(p.root / "locked", 0):
+        q = p.port_tidy("build")
+        assert q.returncode == 1 and b"cannot read" in q.stderr, q.stderr.decode()
+        assert f"include/fixture/{link}: Permission denied".encode() in q.stderr
+
+
+def path_without(p, *names) -> str:
+    """A PATH holding every tool of p's, but for those of names."""
+    d = p.tmp / "farm"
+    d.mkdir()
+    for entry in p.env["PATH"].split(os.pathsep):
+        if os.path.isdir(entry):
+            for tool in os.listdir(entry):
+                if tool not in names and not os.path.lexists(d / tool):
+                    (d / tool).symlink_to(os.path.join(entry, tool))
+    return str(d)
+
+
+@pytest.mark.parametrize("in_git", [False, True])
+def test_no_git_by_hand(project, in_git):
+    p = project("tidy/basic")
+    (p.root / ".gitignore").write_text("build/\n")
+    if in_git:
+        git_init(p.root, p.env)
+    p.configure()
+    env = dict(p.env, PATH=path_without(p, "git"))
+    assert_same_update(p, env=env)
+    for mode in ([], ["--check", "--baseline", p.tmp / "oracle.txt"]):
+        q = p.port_tidy(*mode, "build", env=env)
+        assert q.returncode == 0, q.stderr.decode()
+    q = p.port_tidy("build", env=dict(env, PRE_COMMIT="1"))
+    o = p.oracle_tidy("--root", p.root, "build", env=dict(env, PRE_COMMIT="1"))
+    assert diagnostics(q.stderr) == diagnostics(o.stderr)
+    assert q.returncode == o.returncode == 1
+    assert b"git status failed, so whether the working tree is HEAD" in q.stderr
+
+
+def test_port_alone_stops_on_a_git_that_cannot_be_started(committed):
+    p = committed
+    d = p.tmp / "broken"
+    write_script(d / "git", "#!/no/such/interpreter\n")
+    # A shell, and so the hook, passes such a file over for a later git.
+    env = dict(p.env, PATH=f"{d}{os.pathsep}{path_without(p, 'git')}")
+    for mode in ([], ["--update", "--baseline", p.tmp / "port.txt"]):
+        q = p.port_tidy(*mode, "build", env=env)
+        assert q.returncode == 1 and b"git could not be started" in q.stderr, q
+        assert b"the interpreter its first line names may be missing" in q.stderr
+    assert not (p.tmp / "port.txt").exists()
+
+
+def test_another_environments_py_runner(built):
+    # A run-clang-tidy.py beside another clang-tidy runs as its first line
+    # says, as the original runs it; under this Python this one is no Python.
+    p = built
+    home = importlib.metadata.distribution("clang-tidy").locate_file(
+        "clang_tidy/data/bin"
+    )
+    d = p.tmp / "other"
+    write_script(d / "clang-tidy", f'#!/bin/sh\nexec {home}/clang-tidy "$@"\n')
+    write_script(
+        d / "run-clang-tidy.py",
+        f'#!/bin/sh\nexec {sys.executable} {home}/run-clang-tidy.py "$@"\n',
+    )
+    assert_same_update(p, env=dict(p.env, CLANG_TIDY=str(d / "clang-tidy")))
+    first = dict(p.env, PATH=f"{d}{os.pathsep}{p.env['PATH']}")
+    assert_same_update(p, env=first)
+
+
+def submodule_of(p, name, files):
+    """A repository of files, to be a submodule of p."""
+    sub = p.tmp / name
+    write_files(sub, files)
+    git_init(sub, p.env)
+    return sub
+
+
+def update_and_hook(p, root=None):
+    """--update, and then the hook's check of the clean tree, with the port."""
+    build = p.root / "build"
+    root = root or p.root
+    base = p.tmp / "port.txt"
+    u = p.port_tidy("--update", "--baseline", base, "--root", root, build)
+    h = p.port_tidy(
+        "--baseline", base, "--root", root, build, env=dict(p.env, PRE_COMMIT="1")
+    )
+    return u, h
+
+
+def accept(p, root=None):
+    for r in update_and_hook(p, root):
+        assert r.returncode == 0, r.stderr.decode()
+
+
+def flags(p, name, root=None):
+    for r in update_and_hook(p, root):
+        assert r.returncode == 1, r.stdout.decode()
+        assert name in r.stderr.decode(), r.stderr.decode()
+
+
+@pytest.mark.parametrize("git_is_a_directory", [False, True])
+@pytest.mark.parametrize("depth", [1, 2])
+def test_port_alone_submodule_under_a_read_directory(
+    project, depth, git_is_a_directory
+):
+    p = project("tidy/basic")
+    inner = submodule_of(p, "inner", {"include/i.hpp": "#pragma once\n"})
+    dep = submodule_of(p, "dep", {"include/d.hpp": "#pragma once\n"})
+    (p.root / ".gitignore").write_text("build/\n*.ign\n")
+    git_init(p.root, p.env)
+    if depth == 2:
+        sh(["git", "submodule", "add", "-q", inner, "sub"], dep, p.env)
+        sh(["git", "commit", "-q", "-m", "sub"], dep, p.env)
+    if git_is_a_directory:
+        sh(["git", "clone", "-q", dep, "include/dep"], p.root, p.env)
+    sh(["git", "submodule", "add", "-q", dep, "include/dep"], p.root, p.env)
+    update = ["git", "submodule", "update", "-q", "--init", "--recursive"]
+    sh(update, p.root, p.env)
+    sh(["git", "commit", "-q", "-m", "dep"], p.root, p.env)
+    assert (p.root / "include/dep/.git").is_dir() == git_is_a_directory
+    # A directive in git's own files is none of the analysis's.
+    if git_is_a_directory:
+        (p.root / "include/dep/.git/description").write_text("Add NOLINT\n")
+    p.configure()
+    accept(p)
+    nested = "include/dep/sub/include" if depth == 2 else "include/dep/include"
+    for name in ("stray.hpp", "stray.ign"):
+        p.write({f"{nested}/{name}": "#pragma once\n"})
+        flags(p, f"{nested}/{name}")
+        (p.root / nested / name).unlink()
+
+
+def test_port_alone_filled_in_header_behind_a_tracked_link(project):
+    p = project("tidy/basic")
+    os.symlink("../build/include", p.root / "include/gen")
+    (p.root / ".gitignore").write_text("build/\n")
+    git_init(p.root, p.env)
+    p.configure()
+    accept(p)
+
+
+def test_port_alone_root_below_its_repository_with_a_link_out_of_it(project):
+    p = project("tidy/basic")
+    shared = p.tmp / "shared"
+    shared.mkdir()
+    (shared / "s.hpp").write_text("#pragma once\n")
+    os.symlink("../../shared", p.root / "include/shared")
+    (p.tmp / ".gitignore").write_text("build/\noracle-repo/\ngitconfig\n*.txt\n")
+    # The project is the git top level, which holds the configuration.
+    (p.root / ".cxx-check-hooks.toml").rename(p.tmp / ".cxx-check-hooks.toml")
+    git_init(p.tmp, p.env)
+    p.configure()
+    accept(p)
+    (shared / "stray.hpp").write_text("#pragma once\n")
+    u, _ = update_and_hook(p)
+    assert u.returncode == 1 and b"include/shared/stray.hpp" in u.stderr
+
+
+@pytest.mark.parametrize("ext", ["hpp", "ign"])
+@pytest.mark.parametrize("where", ["read", "link", "link-out"])
+def test_port_alone_untracked_and_ignored_files_are_flagged(project, where, ext):
+    p = project("tidy/basic")
+    target = {
+        "read": p.root / "include/fixture",
+        "link": p.root / "real",
+        "link-out": p.tmp / "outside",
+    }[where]
+    target.mkdir(exist_ok=True)
+    (p.root / "real").mkdir(exist_ok=True)
+    (p.root / "real/t.hpp").write_text("#pragma once\n")
+    if where != "read":
+        os.symlink(target, p.root / "include/fixture/link")
+    (p.root / ".gitignore").write_text("build/\n*.ign\n")
+    git_init(p.root, p.env)
+    p.configure()
+    (target / f"stray.{ext}").write_text("#pragma once\n")
+    name = f"stray.{ext}" if where == "read" else f"link/stray.{ext}"
+    flags(p, f"include/fixture/{name}")
+
+
+@pytest.mark.parametrize("target", ["real/u.hpp", "real/i.ign"])
+def test_port_alone_tracked_file_link_does_not_vouch_for_its_target(project, target):
+    p = project("tidy/basic")
+    os.symlink(f"../../{target}", p.root / "include/fixture/l.hpp")
+    (p.root / ".gitignore").write_text("build/\n*.ign\n")
+    git_init(p.root, p.env)
+    p.write({target: "#pragma once\n"})
+    p.configure()
+    u, _ = update_and_hook(p)
+    assert u.returncode == 1 and b"include/fixture/l.hpp" in u.stderr
+
+
+def test_port_alone_untracked_hard_link_behind_a_directory_link(project):
+    p = project("tidy/basic")
+    p.write({"real/t.hpp": "#pragma once\n"})
+    os.symlink("../../real", p.root / "include/fixture/link")
+    (p.root / ".gitignore").write_text("build/\n")
+    git_init(p.root, p.env)
+    p.configure()
+    os.link(p.root / "real/t.hpp", p.root / "real/hard.hpp")
+    flags(p, "include/fixture/link/hard.hpp")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="needs names in any letter case")
+def test_port_alone_root_in_another_letter_case(committed):
+    p = committed
+    (p.root / ".gitignore").write_text("build/\n")
+    sh(["git", "add", "-A"], p.root, p.env)
+    sh(["git", "commit", "-q", "-m", "ignore"], p.root, p.env)
+    accept(p, root=p.tmp / "FX")
+
+
+def test_port_alone_template_directory_outside_read(project):
+    p = project("tidy/basic")
+    p.write(
+        {
+            "tmpl/t.hpp.in": "#pragma once\ninline int t() { return 3; }  // NOLINT(readability-magic-numbers): t\n",
+            "extra.cmake": "configure_file(tmpl/t.hpp.in ${CMAKE_BINARY_DIR}/tmpl/t.hpp)\n",
+        }
+    )
+    toml = p.root / ".cxx-check-hooks.toml"
+    toml.write_text(
+        toml.read_text().replace(
+            'template-dirs = ["include"]', 'template-dirs = ["include", "tmpl"]'
+        )
+    )
+    p.configure()
+    q = p.port_tidy(
+        "--update", "--baseline", p.tmp / "port.txt", "--root", p.root, "build"
+    )
+    assert q.returncode == 0, q.stderr.decode()
+    out = (p.tmp / "port.txt").read_bytes()
+    assert b"<build>/tmpl/t.hpp" in out and b"\ttmpl/t.hpp.in\t" in out
+
+
+def test_user_preset_written_after_configure_stops(project):
+    p = project("tidy/basic")
+    build = p.configure()
+    stamp = build / "CMakeFiles" / "cmake.check_cache"
+    name = "CMakeUserPresets.json"
+    p.write({name: '{"version": 5, "configurePresets": []}\n'})
+    later = stamp.stat().st_mtime + 5
+    os.utime(p.root / name, (later, later))
+    assert_both_stop(p, b"CMakeUserPresets.json was written", b"was written after")
+
+
+def test_database_entry_that_spells_the_root_through_a_link(project):
+    # The baseline's selection reads the entry as spelled, the search for the
+    # compiler's directories by its resolved path.
+    p = project("tidy/basic")
+    p.configure()
+    os.symlink(p.root, p.tmp / "alias")
+    db = p.root / "build/compile_commands.json"
+    cmake = write_script(
+        p.tmp / "cmake",
+        f'#!/bin/sh\n{shutil.which("cmake")} "$@" || exit\n'
+        f"{sys.executable} - <<'EOF'\n"
+        "import json\n"
+        f"p={str(db)!r}; e=json.load(open(p))\n"
+        f"x=dict(e[0], file={str(p.tmp / 'alias/source/a.cpp')!r}, command=e[0]['command']+' -DOTHER')\n"
+        "json.dump(e+[x], open(p,'w'), indent=0)\n"
+        "EOF\n",
+    )
+    cache = p.root / "build/CMakeCache.txt"
+    for run in (p.oracle_tidy, p.port_tidy):
+        # CMake writes its own path back on every run.
+        lines = [
+            f"CMAKE_COMMAND:INTERNAL={cmake}" if x.startswith("CMAKE_COMMAND:") else x
+            for x in cache.read_text().splitlines()
+        ]
+        cache.write_text("\n".join(lines) + "\n")
+        r = run("--root", p.root, "build")
+        assert r.returncode == 1 and b"with different options" in r.stderr, r

@@ -7,27 +7,46 @@
 # Changes from upstream: every command takes its working directory explicitly
 # instead of defaulting to the script's repository, and run can also return
 # the output as bytes and keep stderr out of it; git keeps stderr out of what
-# it returns, where upstream merges it; the untracked-file listing finds the submodule holding a directory itself; run_checked also stops, naming the command, when the
-# command cannot be started; find_executable returns None for its caller to
-# report instead of stopping; refresh_database replaces the removal of the
-# compile database before configuring with a check that the configure
-# rewrote it.
+# it returns, where upstream merges it; the untracked-file listing finds the
+# submodule holding a directory itself and lists the lines git prints on
+# stderr as entries of their own; run_checked also stops, naming the command,
+# when the command cannot be started; project_root and the filter that takes
+# git's repository variables out of an environment are new; find_executable
+# returns None for its caller to report instead of stopping; refresh_database
+# replaces the removal of the compile database before configuring with a check
+# that the configure rewrote it.
 """Helpers shared by the include-what-you-use and clang-tidy baseline hooks."""
 
 from __future__ import annotations
 
+import errno
 import fnmatch
 import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import NoReturn
 
 # Files an editor or Finder leaves beside the ones a project tracks. No build
 # reads them, so the untracked-file checks and the NOLINT scan skip them.
 EDITOR_AND_FINDER_FILES = ("*~", "*.swp", "*.swo", "#*#", ".#*", ".DS_Store")
+
+# The errors with which stat says that a path leads to nothing.
+ABSENT = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
+
+# The variables that tell git which repository, and where in it, to work in,
+# some of which git sets for its hooks.
+REPOSITORY_VARIABLES = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_PREFIX",
+)
 
 
 def die(message: str, *details: str) -> NoReturn:
@@ -45,9 +64,10 @@ def run(
     stderr: int | None = subprocess.STDOUT,
 ) -> subprocess.CompletedProcess:
     """args run to completion in cwd, with stderr in stdout unless stderr, as
-    subprocess.run takes it, says otherwise. The output is bytes with binary,
-    and otherwise decoded as file names are, not as text, which would turn a
-    carriage return in a file name git prints into a newline."""
+    subprocess.run takes it, says otherwise. The output, and a stderr piped
+    apart, are bytes with binary, and otherwise decoded as file names are, not
+    as text, which would turn a carriage return in a file name git prints into
+    a newline."""
     result = subprocess.run(
         list(args),
         check=False,
@@ -59,7 +79,35 @@ def run(
     )
     if not binary:
         result.stdout = os.fsdecode(result.stdout)
+        if result.stderr is not None:
+            result.stderr = os.fsdecode(result.stderr)
     return result
+
+
+def run_started(
+    args: Sequence[str],
+    cwd: Path,
+    env: dict[str, str] | None = None,
+    binary: bool = False,
+    stderr: int | None = subprocess.STDOUT,
+    shown: str | None = None,
+) -> subprocess.CompletedProcess:
+    """run(args), stopping when the command cannot be started; shown is the
+    command as the message names it, its first word by default."""
+    try:
+        return run(args, cwd, env, binary, stderr)
+    except OSError as e:
+        reason, details = e.strerror, []
+        if e.filename is not None and os.fspath(e.filename) != args[0]:
+            # The directory to run in, which subprocess names instead.
+            reason += f": {e.filename}"
+        elif e.errno == errno.ENOENT and shutil.which(args[0]):
+            # The system reports a missing interpreter as it does a missing
+            # file.
+            details.append(
+                f"{args[0]} is there, so the interpreter its first line names may be missing"
+            )
+        die(f"{shown or args[0]} could not be started: {reason}", *details)
 
 
 def run_checked(
@@ -75,23 +123,27 @@ def run_checked(
     default."""
     if shown is None:
         shown = " ".join(args)
-    try:
-        result = run(args, cwd, env, stderr=stderr)
-    except OSError as e:
-        die(f"{shown} could not run: {e}")
+    result = run_started(args, cwd, env, stderr=stderr, shown=shown)
     if result.returncode not in ok:
-        die(f"{shown} failed:", *result.stdout.splitlines())
+        die(f"{shown} failed:", *(result.stdout + (result.stderr or "")).splitlines())
     return result
 
 
 def env_without_git_locals(root: Path) -> dict[str, str]:
     """The environment without the variables `git rev-parse
     --local-env-vars` lists, which belong to the repository at root; git sets
-    some of them, such as GIT_INDEX_FILE, for its hooks. A git run for
-    another repository, as in a submodule or by a CMake download, must not
-    inherit them."""
+    some of them, such as GIT_INDEX_FILE, for its hooks. A git run in a
+    submodule, and the iwyu hook's configure commands, which can run git in
+    another repository, get this."""
     local = set(git(root, "rev-parse", "--local-env-vars").split())
     return {k: v for k, v in os.environ.items() if k not in local}
+
+
+def without_repository(environ: Mapping[str, str]) -> dict[str, str]:
+    """environ without the variables that name a repository, for a command
+    that can run git in another one. Git settings passed by the environment,
+    as `git -c` does, stay."""
+    return {k: v for k, v in environ.items() if k not in REPOSITORY_VARIABLES}
 
 
 def git(root: Path, *args: str, cwd: Path | None = None) -> str:
@@ -99,9 +151,15 @@ def git(root: Path, *args: str, cwd: Path | None = None) -> str:
     repository, prints on stdout; a run in another directory gets an
     environment without the project's git variables. Its stderr goes to this
     process's, so that a warning is not read as a file name."""
+    return _git(root, args, cwd, None).stdout
+
+
+def _git(
+    root: Path, args: Sequence[str], cwd: Path | None, stderr: int | None
+) -> subprocess.CompletedProcess:
     where = root if cwd is None else cwd
     env = env_without_git_locals(root) if where != root else None
-    return run_checked(["git", *args], where, env=env, stderr=None).stdout
+    return run_checked(["git", *args], where, env=env, stderr=stderr)
 
 
 def git_paths(
@@ -112,14 +170,16 @@ def git_paths(
 
 def project_root() -> Path:
     """The git top level of the working directory, or the working directory
-    itself when git names none."""
+    itself when git names none or is not on PATH."""
     cwd = Path.cwd()
-    result = run(
+    if find_executable("git") is None:
+        return cwd
+    result = run_started(
         ["git", "rev-parse", "--show-toplevel"], cwd, stderr=subprocess.DEVNULL
     )
-    if result.returncode == 0 and result.stdout.strip():
-        return Path(result.stdout.strip())
-    return cwd
+    # git ends the path with one newline; whitespace before it is the path's.
+    top = result.stdout.removesuffix("\n")
+    return Path(top) if result.returncode == 0 and top else cwd
 
 
 def is_editor_file(path: str) -> bool:
@@ -127,10 +187,11 @@ def is_editor_file(path: str) -> bool:
     return any(fnmatch.fnmatchcase(name, pat) for pat in EDITOR_AND_FINDER_FILES)
 
 
-def gitlinks(root: Path) -> list[str]:
-    """The paths the index records as submodules (mode 160000)."""
+def gitlinks(root: Path, cwd: Path | None = None) -> list[str]:
+    """The paths the index of the repository of cwd (default: root) records as
+    submodules (mode 160000), relative to cwd."""
     links = []
-    for entry in git_paths(root, "ls-files", "-s"):
+    for entry in git_paths(root, "ls-files", "-s", cwd=cwd):
         meta, _, path = entry.partition("\t")
         if meta.split(" ", 1)[0] == "160000":
             links.append(path)
@@ -146,22 +207,31 @@ def containing_submodule(root: Path, path: str) -> str | None:
     return None
 
 
+def split_submodule(root: Path, path: str) -> tuple[str | None, str]:
+    """The submodule of root whose directory holds path, or None, and path as
+    git, run in that submodule or else in root, is given it."""
+    sub = containing_submodule(root, path)
+    return sub, path if sub is None else os.path.relpath(path, sub)
+
+
 def untracked(root: Path, directory: str) -> list[str]:
     """Files under directory, relative to root, that git does not track,
     ignored ones included, editor and Finder files aside. A directory inside
-    a submodule is listed by a git run in that submodule."""
-    sub = containing_submodule(root, directory)
-    if sub is None:
-        found = git_paths(root, "ls-files", "--others", "--", directory)
-    else:
-        inner = os.path.relpath(directory, sub)
-        found = [
-            f"{sub}/{p}"
-            for p in git_paths(
-                root, "ls-files", "--others", "--", inner, cwd=root / sub
-            )
-        ]
-    return [p for p in found if not is_editor_file(p)]
+    a submodule is listed by a git run in that submodule. The lines git prints
+    on stderr, as for a directory it cannot read, come first: the files listed
+    are then not known to be all."""
+    sub, inner = split_submodule(root, directory)
+    result = _git(
+        root,
+        ["ls-files", "-z", "--others", "--", inner],
+        None if sub is None else root / sub,
+        subprocess.PIPE,
+    )
+    prefix = "" if sub is None else f"{sub}/"
+    found = [prefix + p for p in result.stdout.split("\0") if p]
+    return [line for line in result.stderr.split("\n") if line] + [
+        p for p in found if not is_editor_file(p)
+    ]
 
 
 def find_executable(name: str) -> str | None:

@@ -5,7 +5,7 @@
 ## The hooks
 
 - **`iwyu`** runs IWYU on every header git tracks under the directories the configuration names, each as its own main file, with the options the project's sources compile with. It fails when IWYU asks a header to add or remove an include, or cannot parse one. It runs before each commit and each merge commit, whatever files the commit changes, since a change outside the headers, such as to the build or a submodule, can change the results.
-- **`clang-tidy-baseline`** runs clang-tidy on every selected source in a compile database, normalizes the warnings, and compares them with a baseline file the project commits. It fails on any difference. It runs before each push.
+- **`clang-tidy-baseline`** runs clang-tidy on every selected source in a compile database, normalizes the warnings, and compares them with a baseline file the project commits. It fails on any difference. It runs before a push ([what that covers](#running-by-hand)).
 
 Both give their tool the system include directories the build's compiler searches for the sources' options, so that a tool built apart from the system, such as the clang-tidy wheel from PyPI, reads the standard library the build uses.
 
@@ -40,7 +40,9 @@ pre-commit replaces the hook's list with yours, so the list must name the `clang
 
 ## Configuration
 
-Each hook reads its table of `.cxx-check-hooks.toml` at the project's git top level; `--config FILE` names another file. A key the tables do not define, a value of another type, and a path in `headers`, `sources`, `untracked`, `submodules`, `mapping-files`, `map-headers`, `read` or `template-dirs` that does not exist each stop the hook with a message naming it. An empty `headers` array is no error: the `iwyu` hook then checks no header and none of the table's paths.
+Each hook reads its table of `.cxx-check-hooks.toml` at the project's git top level; `--config FILE` names another file. A key the tables do not define, a value of another type, and a path in `headers`, `sources`, `untracked`, `submodules`, `mapping-files`, `map-headers`, `read` or `template-dirs` that does not exist each stop the hook with a message naming it, as does a `mapping-files` entry that is not a file, and an empty `build-dir` or `baseline` of `[clang-tidy]`. An empty `headers` array is no error: the `iwyu` hook then checks no header, and of the table's paths only how they are written.
+
+The entries of `headers`, `sources`, `untracked`, `submodules`, `read` and `template-dirs` and the `dir` of `map-headers` name something in the tree. `./x`, `a//b` and `a/./b` are read as `x` and `a/b`. An entry stops the hook when it is empty or absolute, holds `..`, ends in `/.`, or is spelled otherwise than on disk, in letter case or in Unicode form, where the directory that holds it can be listed; `[clang-tidy]` also refuses `.`. An `untracked` directory must hold no submodule, nor lie in a submodule of a submodule, since git would not list the files there; name directories inside a submodule instead.
 
 ```toml
 [iwyu]
@@ -57,7 +59,8 @@ headers = ["include/mylib"]
 # suffixes, give the options; they must all compile with one set.
 sources = ["source"]
 source-suffixes = [".cpp", ".cc", ".cxx"]
-# Directories where an untracked file stops the check (default: headers).
+# Directories where an untracked file, or a directory git cannot read, stops
+# the check (default: headers).
 untracked = ["include", "external/dep/include"]
 # Submodules that must be checked out at the commit the index records, without edits.
 submodules = ["external/dep"]
@@ -116,9 +119,11 @@ env -u CLANG_TIDY uv run --no-project --with clang-tidy==<version> \
   cxx-check-tidy-baseline --update
 ```
 
-`<version>` is the pin, and `<rev>` the `rev` of the project's `.pre-commit-config.yaml`. When `CLANG_TIDY` is set, it names the clang-tidy to run, and `run-clang-tidy` is taken from beside it, else from `PATH`.
+`<version>` is the pin, and `<rev>` the `rev` of the project's `.pre-commit-config.yaml`. When `CLANG_TIDY` is set, it names the clang-tidy to run, and `run-clang-tidy` is taken from beside it, else from `PATH`. A `run-clang-tidy.py` other than that of the installed wheel runs as its first line says, so it needs the `python3` it names. An explicit `--baseline` that reaches the configured baseline, through a symbolic link or in another letter case too, counts as the configured one. With `--check` and `--update` the directory of the baseline must exist.
 
-The pre-push hook and the manual stage analyze the working tree, so they stop unless the pushed commit is `HEAD`, and on a staged change, an untracked file, a submodule with changes to its tracked files or commits, an ignored file under the directories the analysis reads, or a file reached there through a symbolic link that git does not track; untracked or ignored editor and Finder files (`*~`, `*.swp`, `*.swo`, `#*#`, `.#*`, `.DS_Store`) do not count. `--update` likewise refuses, in a git checkout, while a file the analysis reads is not tracked, the headers CMake fills in aside. A push that reaches a root commit, such as the first push of a new repository, names no pushed commit to pre-commit, and the hook stops; check it with the manual stage and push with `SKIP=clang-tidy-baseline`.
+pre-commit gives the pre-push hook one of the refs a push sends, so a push of several refs is checked for one of them only; push one branch at a time. It runs no pre-push hook for a new ref whose commits the remote already has.
+
+The pre-push hook and the manual stage analyze the working tree, so they stop unless the pushed commit is `HEAD`, and on a staged change, an untracked file, a submodule with changes to its tracked files or commits, an ignored file under the directories the analysis reads, or a file reached there through a symbolic link that git does not track; untracked or ignored editor and Finder files (`*~`, `*.swp`, `*.swo`, `#*#`, `.#*`, `.DS_Store`) do not count. `--update` likewise refuses, in a git checkout, while a file the analysis reads is not tracked, the headers CMake fills in aside. Where no git is on `PATH`, the working directory is the project and a run by hand makes none of these checks. A directory or file the analysis reads that it may not read, or the target of a link there, stops it. A push that reaches a root commit, such as the first push of a new repository, names no pushed commit to pre-commit, and the hook stops; check it with the manual stage and push with `SKIP=clang-tidy-baseline`.
 
 ### Comparing in another environment
 
@@ -132,7 +137,7 @@ cxx-check-tidy-baseline --update --baseline <file> --root ../base <build directo
 cxx-check-tidy-baseline --check --baseline <file> <build directory of your tree>
 ```
 
-The configuration comes from the tree you run in, also for the base worktree. A `sources`, `read` or `template-dirs` directory that the base tree lacks reads as empty there.
+The configuration comes from the tree you run in, also for the base worktree. A `sources`, `read` or `template-dirs` directory that the base tree lacks reads as empty there, unless it holds the directory in another spelling, which stops the hook. `cxx-check-tidy-baseline` is here the script as installed; the commands the hook prints name the one that ran.
 
 ## The baseline
 
@@ -146,7 +151,7 @@ Paths are relative to the analyzed tree, and the build directory is written `<bu
 
 ### NOLINT directives
 
-clang-tidy honors the text `NOLINT` anywhere on a line and in many spellings, some of which suppress every check. So every line containing `NOLINT`, in any file under the directories the analysis reads and in the headers CMake fills in from templates, must be one directive in one of these forms, or the check fails:
+clang-tidy honors the text `NOLINT` anywhere on a line and in many spellings, some of which suppress every check. So every line containing `NOLINT`, in any file under the directories the analysis reads, editor and Finder files and what is named `.git` aside, and in the headers CMake fills in from templates, must be one directive in one of these forms, or the check fails:
 
 ```cpp
 code; // NOLINT(<checks>): <reason>

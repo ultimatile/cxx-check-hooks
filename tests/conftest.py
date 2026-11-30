@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.metadata
 import os
 import shutil
@@ -68,6 +69,23 @@ def stage_tidy_count(src: Path, dst: Path) -> None:
         )
     dst.write_text(text.replace(old, new))
     dst.chmod(0o755)
+
+
+# Root reads what a file's mode forbids.
+needs_permissions = pytest.mark.skipif(
+    os.geteuid() == 0, reason="the superuser reads directories of any mode"
+)
+
+
+@contextlib.contextmanager
+def permissions(path: Path, bits: int):
+    """path with the permission bits, which are restored afterwards."""
+    before = path.stat().st_mode
+    path.chmod(bits)
+    try:
+        yield
+    finally:
+        path.chmod(before)
 
 
 def stops(capsys, fn, *args, **kwargs) -> str:

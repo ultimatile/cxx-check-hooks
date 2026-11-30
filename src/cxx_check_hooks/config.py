@@ -5,17 +5,25 @@ hook with a message naming it. Paths are relative to the tree they apply to:
 the project root for [iwyu], and for [clang-tidy] the analyzed tree, but for
 `baseline`, which is relative to the project; the analyzed tree is the
 project unless `--root DIR` names another one.
+
+The entries that name something in the tree, those of `headers`, `sources`,
+`untracked`, `submodules`, `read`, `template-dirs` and a `map-headers` `dir`,
+are read without their `.` components and extra slashes, and must be spelled
+as the disk spells them, so far as the directories that hold them can be
+listed.
 """
 
 from __future__ import annotations
 
 import os
+import stat
 import sys
+import unicodedata
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .common import die, git_paths, gitlinks
+from .common import ABSENT, die, git_paths, gitlinks, split_submodule
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -95,6 +103,44 @@ class _Reader:
             self.fail(f"`{key}` must be an array of strings")
         return tuple(value)
 
+    def nonempty(self, key: str, default: str) -> str:
+        value = self.string(key)
+        if value == "":
+            self.fail(f"`{key}` must not be empty")
+        return default if value is None else value
+
+    def tree_path(self, key: str, entry: str) -> str:
+        """entry, which names something in the tree, without `.` components
+        and extra slashes. One ending in `/.` is refused rather than read
+        without it, since a directory link with `/.` after it is walked as a
+        directory and one without it is not."""
+        if not entry:
+            self.fail(f"`{key}` holds an empty entry; name a directory")
+        if (
+            entry.startswith("/")
+            or ".." in entry.split("/")
+            or entry.rstrip("/").endswith("/.")
+        ):
+            self.fail(
+                f"`{key}` entry {entry} must be relative, hold no `..` and not end in `/.`"
+            )
+        return str(PurePosixPath(entry))
+
+    def tree_paths(
+        self, key: str, required: bool = False, top: bool = True
+    ) -> tuple[str, ...] | None:
+        """The entries of key, each a tree_path; without top, none may be the
+        tree itself."""
+        entries = self.strings(key, required)
+        if entries is None:
+            return None
+        out = tuple(self.tree_path(key, e) for e in entries)
+        if not top and "." in out:
+            self.fail(
+                f"`{key}` must not hold `.`, under which the build directory and .git lie; name directories"
+            )
+        return out
+
     def commands(self, key: str) -> tuple[tuple[str, ...], ...]:
         if key not in self.data:
             self.fail(f"needs `{key}`, an array of commands, each an array of strings")
@@ -126,7 +172,7 @@ class _Reader:
             sub.check_keys(["dir", "suffix", "to"])
             out.append(
                 MapHeaders(
-                    dir=sub.string("dir", required=True),
+                    dir=sub.tree_path("dir", sub.string("dir", required=True)),
                     suffix=sub.string("suffix", required=True),
                     to=sub.string("to", required=True),
                 )
@@ -146,6 +192,10 @@ def _read_file(root: Path, path: str | None) -> tuple[Path, dict[str, Any]]:
                 "write the hook's configuration there, or name another file with --config",
             )
         die(f"configuration {file} not found")
+    except OSError as e:
+        die(f"configuration {file} could not be read: {e.strerror}")
+    except UnicodeDecodeError as e:
+        die(f"configuration {file} is not UTF-8: {e}")
     except tomllib.TOMLDecodeError as e:
         die(f"{file} is not valid TOML: {e}")
     for table in data:
@@ -186,18 +236,18 @@ def load_iwyu(root: Path, path: str | None = None) -> IwyuConfig:
             "map-headers",
         ]
     )
-    headers = r.strings("headers", required=True)
-    untracked = r.strings("untracked")
+    headers = r.tree_paths("headers", required=True)
+    untracked = r.tree_paths("untracked")
     return IwyuConfig(
         configure=r.commands("configure"),
         build_dir=r.string("build-dir", required=True),
         headers=headers,
-        sources=r.strings("sources", required=True),
+        sources=r.tree_paths("sources", required=True),
         source_suffixes=_or_default(
             r.strings("source-suffixes"), DEFAULT_SOURCE_SUFFIXES
         ),
         untracked=headers if untracked is None else untracked,
-        submodules=r.strings("submodules") or (),
+        submodules=r.tree_paths("submodules") or (),
         mapping_files=r.strings("mapping-files") or (),
         iwyu_args=r.strings("iwyu-args") or (),
         version=r.string("version"),
@@ -220,24 +270,45 @@ def load_tidy(root: Path, path: str | None = None) -> TidyConfig:
         ]
     )
     return TidyConfig(
-        sources=r.strings("sources", required=True),
-        build_dir=r.string("build-dir") or "build-tidy",
+        sources=r.tree_paths("sources", required=True, top=False),
+        build_dir=r.nonempty("build-dir", TidyConfig.build_dir),
         configure_hint=r.string("configure-hint"),
         source_suffixes=_or_default(
             r.strings("source-suffixes"), DEFAULT_SOURCE_SUFFIXES
         ),
-        read=r.strings("read") or (),
-        template_dirs=r.strings("template-dirs") or (),
-        baseline=r.string("baseline") or ".clang-tidy-baseline",
+        read=r.tree_paths("read", top=False) or (),
+        template_dirs=r.tree_paths("template-dirs", top=False) or (),
+        baseline=r.nonempty("baseline", TidyConfig.baseline),
         path=str(file),
     )
 
 
-def _norm(entry: str) -> str:
-    return entry.rstrip("/") or entry
+def _folded(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _must_spell(root: Path, key: str, entry: str) -> None:
+    """Stops on a component of entry that its directory holds only in another
+    letter case or Unicode form. A directory that cannot be listed is passed
+    over, and so is a component the directory does not hold at all."""
+    at = root
+    for part in PurePosixPath(entry).parts:
+        try:
+            names = os.listdir(at)
+        except OSError:
+            names = [part]
+        if part not in names:
+            others = [n for n in names if _folded(n) == _folded(part)]
+            if others:
+                die(
+                    f"`{key}` entry {entry} spells {part} ({part!a}) otherwise than the disk does",
+                    *(f"{at} holds {n} ({n!a})" for n in others),
+                )
+        at = at / part
 
 
 def _must_exist(root: Path, key: str, entry: str) -> None:
+    _must_spell(root, key, entry)
     if not os.path.lexists(root / entry):
         die(f"`{key}` entry {entry} does not exist under {root}")
 
@@ -254,13 +325,36 @@ def _must_select_tracked(root: Path, key: str, entry: str) -> list[tuple[str, st
     return found
 
 
+def _must_list_untracked(root: Path, entry: str) -> None:
+    """Stops on an `untracked` entry whose untracked files git, run in the
+    repository that holds it (root or one of its submodules), would list only
+    in part: one that is, holds or lies in a submodule of that repository."""
+    sub, inner = split_submodule(root, entry)
+    for link in gitlinks(root, None if sub is None else root / sub):
+        # git run in a submodule that is not checked out lists that submodule
+        # itself, from the repository above, as ./
+        if link == "./":
+            continue
+        if (
+            inner == "."
+            or f"{inner}/".startswith(f"{link}/")
+            or link.startswith(f"{inner}/")
+        ):
+            held = link if sub is None else f"{sub}/{link}"
+            die(
+                f"`untracked` entry {entry} holds or lies in the submodule {held}, whose untracked files git does not list",
+                "name directories that hold no submodule",
+            )
+
+
 def check_iwyu_paths(config: IwyuConfig, root: Path) -> None:
     """Every path the `headers`, `sources`, `untracked`, `submodules`,
     `mapping-files` and `map-headers` entries of the [iwyu] table name must
-    exist (`build-dir` is the configure's to make); `headers` and
-    `submodules` entries must select tracked files, a `submodules` entry
-    being a submodule and a `headers` entry holding none. An empty array is
-    no error."""
+    exist (`build-dir` is the configure's to make), a `mapping-files` entry
+    being a file; `headers` and `submodules` entries must select tracked
+    files, a `submodules` entry being a submodule and a `headers` entry
+    holding none; an `untracked` entry must be one whose untracked files git
+    lists in full. An empty array is no error."""
     links = set(gitlinks(root))
     for entry in config.headers:
         _must_exist(root, "headers", entry)
@@ -276,14 +370,18 @@ def check_iwyu_paths(config: IwyuConfig, root: Path) -> None:
     ):
         for entry in entries:
             _must_exist(root, key, entry)
+    for entry in config.untracked:
+        _must_list_untracked(root, entry)
     # IWYU reads a mapping file, and passes a header whose mapping file it
     # cannot open, so a symbolic link must reach one.
     for entry in config.mapping_files:
         if not os.path.exists(root / entry):
             die(f"`mapping-files` entry {entry} does not exist under {root}")
+        if not os.path.isfile(root / entry):
+            die(f"`mapping-files` entry {entry} is not a file")
     for entry in config.submodules:
         _must_exist(root, "submodules", entry)
-        if _norm(entry) not in links:
+        if entry not in links:
             die(f"`submodules` entry {entry} is not a submodule of {root}")
     for m in config.map_headers:
         _must_exist(root, "map-headers dir", m.dir)
@@ -295,7 +393,8 @@ def tidy_dirs(
     """The [clang-tidy] directories that exist under tree, by key. Under the
     project root a missing one stops the hook; under another tree, such as a
     base worktree that predates a directory the change adds, it reads as
-    empty."""
+    empty, unless the tree holds it in another spelling or the permission to
+    look is missing."""
     out = {}
     for key, entries in (
         ("sources", config.sources),
@@ -304,8 +403,17 @@ def tidy_dirs(
     ):
         kept = []
         for entry in entries:
-            if os.path.isdir(tree / entry):
-                kept.append(_norm(entry))
+            _must_spell(tree, key, entry)
+            try:
+                is_dir = stat.S_ISDIR(os.stat(tree / entry).st_mode)
+            except OSError as e:
+                if e.errno not in ABSENT:
+                    die(
+                        f"`{key}` entry {entry}: cannot read {tree / entry}: {e.strerror}"
+                    )
+                is_dir = False
+            if is_dir:
+                kept.append(entry)
             elif is_project:
                 die(
                     f"`{key}` entry {entry} is not a directory under {tree}",
