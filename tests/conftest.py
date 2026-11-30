@@ -54,7 +54,7 @@ def need(*tools: str) -> None:
 # The awk program tidy-count.sh passes to `find -exec awk ... {} +` holds an
 # empty block `{}`, which GNU findutils rejects as a second `{}` in that
 # -exec, so the original cannot run under it. The staged copy writes the block
-# `{ }`, which awk reads alike; the vendored file stays as upstream wrote it.
+# `{ }`, which awk reads alike; the file under tests/oracle is not changed.
 GNU_FIND_SUBSTITUTION = (', "", code)) {}', ', "", code)) { }')
 
 
