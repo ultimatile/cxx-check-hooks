@@ -108,6 +108,15 @@ def test_config_mismatch_by_source():
     ]
 
 
+def test_config_mismatch_of_a_line_without_its_fields():
+    # As awk does, it reads the missing source as an empty one, which no
+    # current source is.
+    assert tt.config_mismatch([b"config", b"config\ta.cpp"], []) == []
+    assert tt.config_mismatch([b"config\ta.cpp"], [b"config\ta.cpp\t-DA"]) == [
+        b"  a.cpp\n    baseline:\n      \n    current:\n      -DA"
+    ]
+
+
 def scan(text: bytes, name: bytes = R + b"source/a.cpp"):
     s = tt.NolintScan(B, R)
     s.scan(name, text)

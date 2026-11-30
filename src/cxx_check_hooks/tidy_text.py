@@ -266,8 +266,9 @@ def config_mismatch(base: Sequence[bytes], cur: Sequence[bytes]) -> list[bytes]:
     def sets(lines: Sequence[bytes]) -> dict[bytes, bytes]:
         out: dict[bytes, bytes] = {}
         for line in lines:
-            f = line.split(b"\t")
-            out[f[1]] = out.get(f[1], b"") + b"\n      " + (f[2] if len(f) > 2 else b"")
+            # awk reads a field a line lacks as empty.
+            source, options = (*line.split(b"\t")[1:3], b"", b"")[:2]
+            out[source] = out.get(source, b"") + b"\n      " + options
         return out
 
     b, c = sets(base), sets(cur)

@@ -68,7 +68,8 @@ submodules = ["external/dep"]
 mapping-files = ["iwyu.imp"]
 # Options passed to IWYU with -Xiwyu, after the mappings.
 iwyu-args = ["--no_fwd_decls"]
-# The IWYU version the headers were made clean with; another one warns.
+# The IWYU version the headers were made clean with; another one warns, which
+# pre-commit shows only when the hook fails or with --verbose.
 version = "0.27"
 
 # Every tracked header under dir with the suffix, spelled "<its path under dir>",
