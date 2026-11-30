@@ -276,7 +276,6 @@ BROKEN = {
     "directive": (DEP.replace("include", "inclde", 1), b"Unknown directive 'inclde'."),
     "ref to nothing": (ref("nope.imp"), b"Cannot open mapping file 'nope.imp'"),
     "ref to an empty file": (ref("sub.imp"), b"Root element must be an array."),
-    "no position": ("%FOO\n" + DEP, b"<unknown>:0: error: Root element must be"),
     "not text": (
         DEP.replace('", "private"', '", "priv\udce9"'),
         b"Unknown visibility 'priv",
@@ -306,6 +305,21 @@ def test_mapping_error_beside_a_failing_header(tree):
     assert q.returncode == 1 and "== include/tcapi/thing.h" in out
     assert "1 of 4 headers failed" in out
     assert "Could not find closing ]!" in out
+
+
+def test_mapping_error_lines():
+    # IWYU 0.27 gives no position for a file that starts with a line %FOO.
+    errors = [
+        "<unknown>:0: error: Root element must be an array.",
+        "/p/dep.imp:1:2: error: Unknown directive 'x'.",
+        "Cannot open mapping file 'x.imp': No such file or directory.",
+    ]
+    others = [
+        "(/p/a.h has correct #includes/fwd-decls)",
+        "Warning: No public header found to replace the private header x.h",
+        "#include <error.h>  // for error",
+    ]
+    assert iwyu.mapping_errors("\n".join(others + errors)) == errors
 
 
 def test_header_that_does_not_parse(tree):
@@ -480,7 +494,7 @@ def test_iwyu_ended_by_a_signal(tree, files):
     q = with_mappings(tree, "main.imp")
     out = q.stdout.decode()
     assert q.returncode == 1 and "== include/tcapi/thing.h" in out, out
-    assert "ended IWYU; a mapping file that refers back to itself," in out, out
+    assert "ended IWYU; a mapping can be the cause," in out, out
 
 
 def test_no_signal_where_iwyu_exits(tree):

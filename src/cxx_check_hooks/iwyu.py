@@ -289,8 +289,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"== {header}\n{report(result.stdout)}")
         if result.returncode < 0:
             print(
-                f"signal {-result.returncode} ended IWYU; a mapping file that refers back to itself,"
-                " or mappings that give one header two visibilities, end it so"
+                f"signal {-result.returncode} ended IWYU; a mapping can be the cause, as a file that refers"
+                " back to itself, or mappings that give one header two visibilities"
             )
         print()
     errors = [
