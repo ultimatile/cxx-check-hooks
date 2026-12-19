@@ -547,15 +547,19 @@ def test_listing_run_with_a_mapping_to_read_or_write(tree):
     q = with_mappings(tree, env=env)
     assert q.returncode == 0, q.stdout.decode() + q.stderr.decode()
     assert log.read_text().count("empty.h") == 1
-    log.unlink()
+    # A table that lists only the header `to` names maps nothing, as no table does.
     text = (tree.root / ".cxx-check-hooks.toml").read_text()
-    edit_config(tree, (text[text.index("[[iwyu.map-headers]]") :], ""))
-    q = with_mappings(tree, env=env)
-    assert failing(q) == ["== include/tcapi/uses_cytnx.h"], q.stderr.decode()
-    assert "empty.h" not in log.read_text()
+    table = text[text.index("[[iwyu.map-headers]]") :]
+    for left in (table.replace('".hpp"', '"cytnx.hpp"'), ""):
+        log.unlink()
+        edit_config(tree, (table, left))
+        table = left
+        q = with_mappings(tree, env=env)
+        assert failing(q) == ["== include/tcapi/uses_cytnx.h"], q.stderr.decode()
+        assert "empty.h" not in log.read_text()
 
 
-def test_no_listing_run_for_a_table_with_no_header_left(tree):
+def test_no_listing_run_with_no_header_to_check(tree):
     for h in (tree.root / "include/tcapi").iterdir():
         h.unlink()
     d, env = logged_iwyu(tree)
@@ -869,8 +873,7 @@ def test_mapping_entries(tree, monkeypatch):
             {"include": [name, "private", "<dep/public.hpp>", "public"]}
             for name in names
         ]
-    # Each table is spelled by its own dir, and neither by the directory above
-    # nor by one below.
+    # Each table is spelled by its own dir, not by a directory below it.
     tables = [
         (config.MapHeaders(d, ".hpp", "<x.hpp>"), ["sub/a.hpp"])
         for d in ("dep", "source", "include")
@@ -882,9 +885,8 @@ def test_mapping_entries(tree, monkeypatch):
         '"sub/a.hpp"',
         '"sub/a.hpp"',
     ]
-    # A table that lists only the header `to` names maps nothing.
-    [(_, alone)] = mapped("public.hpp", "<public.hpp>")
-    assert alone == []
+    # A table that lists only the header `to` names is left out.
+    assert mapped("public.hpp", "<public.hpp>") == []
 
 
 def test_system_dirs_searched(capsys):

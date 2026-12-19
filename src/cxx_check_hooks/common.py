@@ -250,8 +250,8 @@ def find_executable(name: str) -> str | None:
 
 def same_file(a: str | Path, b: str | Path) -> bool:
     """Whether a and b lead to one file or directory, through a symbolic link
-    or, where the file system ignores it, in another letter case too. One that
-    cannot be examined is no other's."""
+    or, where the file system ignores it, in another letter case too. False
+    where the system reports an error for either."""
     try:
         return os.path.samefile(a, b)
     except OSError:

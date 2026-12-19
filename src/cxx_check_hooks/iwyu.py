@@ -119,8 +119,9 @@ def mapped_headers(
     config: IwyuConfig, root: Path
 ) -> list[tuple[MapHeaders, list[str]]]:
     """Each map-headers table with the paths under its dir of the tracked
-    files there that have its suffix, the file `to` names itself excepted. A
-    dir inside a submodule is listed by a git run in that submodule."""
+    files there that have its suffix, the file `to` names itself excepted; a
+    table with no other file is left out. A dir inside a submodule is listed
+    by a git run in that submodule."""
     mapped = []
     for m in config.map_headers:
         sub, under = split_submodule(root, m.dir)
@@ -133,7 +134,9 @@ def mapped_headers(
                 "check the entry, and that a submodule holding it is checked out",
             )
         own = m.to.strip('<>"')
-        mapped.append((m, [h for h in headers if h != own]))
+        others = [h for h in headers if h != own]
+        if others:
+            mapped.append((m, others))
     return mapped
 
 
@@ -143,10 +146,11 @@ def mapping_entries(
     system_dirs: Sequence[str],
 ) -> list[dict[str, list[str]]]:
     """The mapping of each header of mapped to the `to` of its table, for the
-    name IWYU gives the header: <its path under dir> where dir is one of
-    system_dirs, the directories IWYU searches as system ones, and "its path
-    under dir" elsewhere. The other name is not mapped as well, since IWYU
-    aborts where its own mappings call that one public, as they do <vector>."""
+    name IWYU gives the header when it searches dir: <its path under dir> where
+    dir is one of system_dirs, the directories it searches as system ones, and
+    "its path under dir" elsewhere. The other name is not mapped as well, since
+    IWYU aborts where its own mappings call that one public, as they do
+    <vector>."""
     entries = []
     for m, headers in mapped:
         system = any(same_file(root / m.dir, d) for d in system_dirs)
@@ -290,10 +294,8 @@ def main(argv: list[str] | None = None) -> int:
                 check_mapping_file(
                     config, root, f, f"the mapping file {f}, which IWYU reads,"
                 )
-            entries = []
             if mapped:
                 entries = mapping_entries(mapped, root, system_dirs_searched(output))
-            if entries:
                 mapping = Path(tmp) / "mapping.imp"
                 mapping.write_text(json.dumps(entries, indent=1))
                 mappings = ["-Xiwyu", f"--mapping_file={mapping}", *mappings]

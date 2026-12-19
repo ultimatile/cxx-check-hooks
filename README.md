@@ -77,10 +77,10 @@ iwyu-args = ["--no_fwd_decls"]
 version = "0.27"
 
 # Every tracked header under dir with the suffix maps to `to`, except the one `to`
-# names itself. A header is spelled by its path under dir, as IWYU names it: <path>
-# where IWYU searches dir as a system directory, as for -isystem, which CMake passes
-# for SYSTEM directories, and "path" elsewhere. A dir inside a submodule is listed in
-# that submodule.
+# names itself. dir is to be a directory the build searches for includes, since the
+# headers are spelled by their path under it: <path> where IWYU searches it as a system
+# directory, as for -isystem, which CMake passes for SYSTEM directories, and "path"
+# elsewhere. A dir inside a submodule is listed in that submodule.
 [[iwyu.map-headers]]
 dir = "external/dep/include"
 suffix = ".hpp"
