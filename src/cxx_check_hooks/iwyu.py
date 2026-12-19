@@ -48,11 +48,18 @@ from .common import (
     run,
     run_checked,
     run_started,
+    same_file,
     split_submodule,
     submodule_dir,
     untracked,
 )
-from .config import IwyuConfig, check_iwyu_paths, check_mapping_file, load_iwyu
+from .config import (
+    IwyuConfig,
+    MapHeaders,
+    check_iwyu_paths,
+    check_mapping_file,
+    load_iwyu,
+)
 from .system_includes import compile_options, system_includes, without_isystem
 
 
@@ -108,42 +115,72 @@ def iwyu_version(iwyu: str) -> str:
     return words[1] if len(words) > 1 else "unknown"
 
 
-def mapping_entries(config: IwyuConfig, root: Path) -> list:
-    """For each map-headers table, every tracked file under its dir with its
-    suffix, spelled "<its path under dir>", mapped to its `to`, the file
-    `to` names itself excepted. A dir inside a submodule is listed by a git
-    run in that submodule."""
-    entries = []
+def mapped_headers(
+    config: IwyuConfig, root: Path
+) -> list[tuple[MapHeaders, list[str]]]:
+    """Each map-headers table with the paths under its dir of the tracked
+    files there that have its suffix, the file `to` names itself excepted. A
+    dir inside a submodule is listed by a git run in that submodule."""
+    mapped = []
     for m in config.map_headers:
         sub, under = split_submodule(root, m.dir)
         listed = git_paths(root, "ls-files", "--", under, cwd=submodule_dir(root, sub))
-        own = m.to.strip('<>"')
-        found = 0
-        for p in listed:
-            header = os.path.relpath(p, under)
-            if header.endswith(m.suffix):
-                found += 1
-                if header != own:
-                    entries.append(
-                        {"include": [f'"{header}"', "private", m.to, "public"]}
-                    )
-        if not found:
+        paths = [os.path.relpath(p, under) for p in listed]
+        headers = [p for p in paths if p.endswith(m.suffix)]
+        if not headers:
             die(
                 f"the map-headers dir {m.dir} lists no tracked header ending in {m.suffix}",
                 "check the entry, and that a submodule holding it is checked out",
             )
+        own = m.to.strip('<>"')
+        mapped.append((m, [h for h in headers if h != own]))
+    return mapped
+
+
+def mapping_entries(
+    mapped: Sequence[tuple[MapHeaders, Sequence[str]]],
+    root: Path,
+    system_dirs: Sequence[str],
+) -> list[dict[str, list[str]]]:
+    """The mapping of each header of mapped to the `to` of its table, for the
+    name IWYU gives the header: <its path under dir> where dir is one of
+    system_dirs, the directories IWYU searches as system ones, and "its path
+    under dir" elsewhere. The other name is not mapped as well, since IWYU
+    aborts where its own mappings call that one public, as they do <vector>."""
+    entries = []
+    for m, headers in mapped:
+        system = any(same_file(root / m.dir, d) for d in system_dirs)
+        for header in headers:
+            name = f"<{header}>" if system else f'"{header}"'
+            entries.append({"include": [name, "private", m.to, "public"]})
     return entries
 
 
-def mapping_files_read(command: Sequence[str], directory: Path) -> list[str]:
-    """The mapping files that command, a run of IWYU that says which it reads,
-    reads, each once. PWD is kept from it: where it names the directory, IWYU
-    would name the files by its spelling, which can be another than the
-    disk's."""
+def listing_output(command: Sequence[str], directory: Path) -> str:
+    """What command prints, a run of IWYU with --verbose=6, which says which
+    directories it searches and which mapping files it reads. PWD is kept from
+    it: where it names the directory, IWYU would name the files by its
+    spelling, which can be another than the disk's."""
     env = {k: v for k, v in os.environ.items() if k != "PWD"}
-    output = run(command, directory, env).stdout
+    return run(command, directory, env).stdout
+
+
+def mapping_files_read(output: str) -> list[str]:
+    """The mapping files the run that printed output read, each once."""
     found = re.findall(r"^Adding mappings from file '(.*)'\.$", output, re.MULTILINE)
     return list(dict.fromkeys(found))
+
+
+def system_dirs_searched(output: str) -> list[str]:
+    """The directories the run that printed output searched as system ones."""
+    found = re.findall(r"^Search path: (.*) \((system|user)\)$", output, re.MULTILINE)
+    if not found:
+        die(
+            "include-what-you-use did not say which directories it searches,"
+            " which decides how it names the headers of `map-headers`; it printed:",
+            *output.splitlines(),
+        )
+    return [path for path, kind in found if kind == "system"]
 
 
 # How the line begins that IWYU prints for a mapping file it cannot open, and for
@@ -206,7 +243,7 @@ def main(argv: list[str] | None = None) -> int:
     iwyu = find_executable("include-what-you-use")
     if iwyu is None:
         die("include-what-you-use not found on PATH")
-    entries = mapping_entries(config, root)
+    mapped = mapped_headers(config, root)
     database = root / config.build_dir / "compile_commands.json"
     refresh_database(database, config.configure, root, env_without_git_locals(root))
     compiler, directory, options = checked_compile_options(config, root, database)
@@ -221,11 +258,7 @@ def main(argv: list[str] | None = None) -> int:
     ]
     version = iwyu_version(iwyu)
     with tempfile.TemporaryDirectory() as tmp:
-        mapping = Path(tmp) / "mapping.imp"
         mappings = []
-        if entries:
-            mapping.write_text(json.dumps(entries, indent=1))
-            mappings += ["-Xiwyu", f"--mapping_file={mapping}"]
         for f in config.mapping_files:
             mappings += ["-Xiwyu", f"--mapping_file={(root / f).resolve()}"]
 
@@ -245,17 +278,25 @@ def main(argv: list[str] | None = None) -> int:
                 str(file),
             ]
 
-        if config.mapping_files and headers:
+        if headers and (mapped or config.mapping_files):
             empty = Path(tmp) / "empty.h"
             empty.write_text("")
             # -n leaves out IWYU's own mappings, a conflict with which would
             # end this run before it has read every file.
-            listing = command(["-n", "--verbose=5"], empty)
-            for f in mapping_files_read(listing, Path(directory)):
-                if f != str(mapping):
-                    check_mapping_file(
-                        config, root, f, f"the mapping file {f}, which IWYU reads,"
-                    )
+            output = listing_output(
+                command(["-n", "--verbose=6"], empty), Path(directory)
+            )
+            for f in mapping_files_read(output):
+                check_mapping_file(
+                    config, root, f, f"the mapping file {f}, which IWYU reads,"
+                )
+            entries = []
+            if mapped:
+                entries = mapping_entries(mapped, root, system_dirs_searched(output))
+            if entries:
+                mapping = Path(tmp) / "mapping.imp"
+                mapping.write_text(json.dumps(entries, indent=1))
+                mappings = ["-Xiwyu", f"--mapping_file={mapping}", *mappings]
 
         def check(header: str):
             args = [*config.iwyu_args, "--error"]

@@ -76,9 +76,11 @@ iwyu-args = ["--no_fwd_decls"]
 # pre-commit shows only when the hook fails or with --verbose.
 version = "0.27"
 
-# Every tracked header under dir with the suffix, spelled "<its path under dir>",
-# maps to `to`, except the one `to` names itself. A dir inside a submodule is
-# listed in that submodule.
+# Every tracked header under dir with the suffix maps to `to`, except the one `to`
+# names itself. A header is spelled by its path under dir, as IWYU names it: <path>
+# where IWYU searches dir as a system directory, as for -isystem, which CMake passes
+# for SYSTEM directories, and "path" elsewhere. A dir inside a submodule is listed in
+# that submodule.
 [[iwyu.map-headers]]
 dir = "external/dep/include"
 suffix = ".hpp"

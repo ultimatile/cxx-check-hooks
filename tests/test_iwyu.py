@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -20,6 +21,7 @@ from conftest import (
     permissions,
     sh,
     skip_unless_required,
+    stops,
     write_script,
 )
 
@@ -127,13 +129,19 @@ def test_rejected_header(tree):
     assert any("bad.h" in x for x in verdict(q)[1])
 
 
+# A header that includes a private header the map-headers table maps.
+INTERNAL = {
+    "include/tcapi/internal.h": '#pragma once\n#include "Tensor.hpp"\n\ninline int x(const Tensor& t) { return t.x; }\n'
+}
+
+
+def failing(q):
+    """The headers that fail, as the hook heads their reports."""
+    return [x for x in verdict(q)[1] if x.startswith("== ")]
+
+
 def test_generated_mapping_decides_the_verdict(tree):
-    commit(
-        tree,
-        {
-            "include/tcapi/internal.h": '#pragma once\n#include "Tensor.hpp"\n\ninline int x(const Tensor& t) { return t.x; }\n'
-        },
-    )
+    commit(tree, INTERNAL)
     o, q = oracle(tree), tree.port_iwyu()
     assert o.returncode == 1 and verdict(q) == verdict(o)
     cfg = tree.root / ".cxx-check-hooks.toml"
@@ -141,14 +149,111 @@ def test_generated_mapping_decides_the_verdict(tree):
     (tree.tmp / "nomap.toml").write_text(text[: text.index("[[iwyu.map-headers]]")])
     # Without the mapping the verdicts swap: the direct include of the
     # internal header passes, and the header using it through <cytnx.hpp> fails.
-    with_map = [x for x in verdict(q)[1] if x.startswith("== ")]
-    without = [
-        x
-        for x in verdict(tree.port_iwyu("--config", str(tree.tmp / "nomap.toml")))[1]
-        if x.startswith("== ")
-    ]
-    assert with_map == ["== include/tcapi/internal.h"]
-    assert without == ["== include/tcapi/uses_cytnx.h"]
+    without = tree.port_iwyu("--config", str(tree.tmp / "nomap.toml"))
+    assert failing(q) == ["== include/tcapi/internal.h"]
+    assert failing(without) == ["== include/tcapi/uses_cytnx.h"]
+
+
+def give_cytnx(tree, lines):
+    """Commits INTERNAL and a CMakeLists.txt in which lines give the target
+    the directory of the map-headers table, CYTNX."""
+    text = (tree.root / "CMakeLists.txt").read_text()
+    assert text.count(" external/Cytnx/include ") == 1
+    text = text.replace(" external/Cytnx/include ", " ") + lines
+    commit(tree, {**INTERNAL, "CMakeLists.txt": text})
+
+
+CYTNX = "${CMAKE_SOURCE_DIR}/external/Cytnx/include"
+UPPER = "${CMAKE_SOURCE_DIR}/external/CYTNX/include"
+LINK = "${CMAKE_SOURCE_DIR}/link"
+
+
+def options(*args):
+    given = " ".join(f'"SHELL:{a}"' for a in args)
+    return f"target_compile_options(tcapi PRIVATE {given})\n"
+
+
+# The ways a build can give the directory: the lines of its CMakeLists.txt, the
+# options its compile commands then hold, and whether CPLUS_INCLUDE_PATH, which
+# makes it a system directory, names it too.
+WAYS = {
+    "-I": (options(f"-I{CYTNX}"), ["-I"], False),
+    "SYSTEM": (
+        "target_include_directories(tcapi SYSTEM PRIVATE external/Cytnx/include)\n",
+        ["-isystem "],
+        False,
+    ),
+    "-idirafter": (options(f"-idirafter {CYTNX}"), ["-idirafter "], False),
+    "-I and -isystem": (
+        options(f"-I{CYTNX}", f"-isystem {CYTNX}"),
+        ["-I", "-isystem "],
+        False,
+    ),
+    "-I and joined -isystem": (
+        options(f"-I{CYTNX}", f"-isystem{CYTNX}"),
+        ["-I", "-isystem"],
+        False,
+    ),
+    "-isystem of a link": (options(f"-isystem {LINK}"), ["-isystem "], False),
+    "-isystem in another letter case": (
+        options(f"-isystem {UPPER}"),
+        ["-isystem "],
+        False,
+    ),
+    "-I and CPLUS_INCLUDE_PATH": (options(f"-I{CYTNX}"), ["-I"], True),
+}
+
+
+@pytest.mark.parametrize("lines, passed, variable", WAYS.values(), ids=WAYS)
+def test_generated_mapping_however_the_directory_is_given(
+    tree, lines, passed, variable
+):
+    if UPPER in lines and not (tree.root / "external/CYTNX").exists():
+        pytest.skip("the file system tells letter cases apart")
+    os.symlink("external/Cytnx/include", tree.root / "link")
+    give_cytnx(tree, lines)
+    env = dict(tree.env)
+    if variable:
+        env["CPLUS_INCLUDE_PATH"] = str(tree.root / "external/Cytnx/include")
+    q = tree.port_iwyu(env=env)
+    out = q.stdout.decode() + q.stderr.decode()
+    command = json.loads((tree.root / "build-iwyu/compile_commands.json").read_text())[
+        0
+    ]["command"]
+    found = re.findall(
+        r" (-I|-isystem ?|-idirafter )/\S*(?:/external/Cytnx/include|/link)(?= )",
+        command,
+        re.IGNORECASE,
+    )
+    assert found == passed, command
+    assert failing(q) == ["== include/tcapi/internal.h"], out
+    assert "#include <cytnx.hpp>" in out
+
+
+def test_mapped_header_named_as_a_standard_one(tree):
+    # IWYU's own mappings call <vector> public, so mapping that name as private
+    # would end it; "vector" is another name.
+    sub = tree.root / "external/Cytnx"
+    (sub / "include/vector").write_text("#pragma once\n")
+    commit_more(sub, tree.env)
+    edit_config(tree, ('suffix = ".hpp"', 'suffix = ""'))
+    give_cytnx(tree, options(f"-I{CYTNX}"))
+    q = tree.port_iwyu()
+    assert failing(q) == ["== include/tcapi/internal.h"], q.stdout.decode()
+
+
+def test_iwyu_that_names_no_search_path(tree):
+    d = tree.tmp / "silent"
+    real = shutil.which("include-what-you-use")
+    write_script(
+        d / "include-what-you-use",
+        f'#!/bin/sh\necho "$*" >> {d}/log\n{real} "$@" 2>&1 | grep -v "^Search path: "\n',
+    )
+    q = tree.port_iwyu(env=first_on_path(tree.env, d))
+    assert q.returncode == 1, q.stdout.decode()
+    assert b"did not say which directories it searches" in q.stderr
+    assert "Adding mappings from file" in q.stderr.decode()  # what it printed
+    assert "include/tcapi" not in (d / "log").read_text()
 
 
 def test_mapping_file_decides_the_verdict(tree):
@@ -436,10 +541,26 @@ def test_untracked_ref_with_no_header_left(tree):
     assert q.returncode == 0 and b"0 headers checked" in q.stdout, q.stderr.decode()
 
 
-def test_no_listing_run_without_mapping_files(tree):
+def test_listing_run_with_a_mapping_to_read_or_write(tree):
     d, env = logged_iwyu(tree)
+    log = d / "include-what-you-use.log"
     q = with_mappings(tree, env=env)
     assert q.returncode == 0, q.stdout.decode() + q.stderr.decode()
+    assert log.read_text().count("empty.h") == 1
+    log.unlink()
+    text = (tree.root / ".cxx-check-hooks.toml").read_text()
+    edit_config(tree, (text[text.index("[[iwyu.map-headers]]") :], ""))
+    q = with_mappings(tree, env=env)
+    assert failing(q) == ["== include/tcapi/uses_cytnx.h"], q.stderr.decode()
+    assert "empty.h" not in log.read_text()
+
+
+def test_no_listing_run_for_a_table_with_no_header_left(tree):
+    for h in (tree.root / "include/tcapi").iterdir():
+        h.unlink()
+    d, env = logged_iwyu(tree)
+    q = with_mappings(tree, env=env)
+    assert q.returncode == 0 and b"0 headers checked" in q.stdout, q.stderr.decode()
     assert "empty.h" not in (d / "include-what-you-use.log").read_text()
 
 
@@ -571,6 +692,7 @@ def test_unquoted_map_headers_to(tree):
 def test_map_headers_dir_without_headers(tree):
     q = with_config(tree, 'suffix = ".hpp"', 'suffix = ".hh"')
     assert q.returncode == 1 and b"lists no tracked header ending in .hh" in q.stderr
+    assert not (tree.root / "build-iwyu").exists()
 
 
 def test_configure_writing_no_database(tree):
@@ -698,12 +820,15 @@ def test_iwyu_arguments(tree):
         for x in (d / "include-what-you-use.log").read_text().splitlines()
         if "--version" not in x
     ]
-    # One run says which mapping files it reads, before the headers.
+    # One run says which directories it searches and which mapping files it
+    # reads, before the headers.
     listing, *runs = runs
     assert listing.endswith("/empty.h") and "/iwyu.imp -Xiwyu -n" in listing
-    assert "-Xiwyu -n -Xiwyu --verbose=5 /" in listing
+    assert "-Xiwyu -n -Xiwyu --verbose=6 /" in listing
+    assert "/mapping.imp" not in listing
     assert len(runs) == 3
     for run in runs:
+        assert run.index("/mapping.imp ") < run.index("/iwyu.imp ")
         assert "--verbose" not in run and " -n " not in run
         assert " -w -x c++-header -fsyntax-only " in run
         assert "-Xiwyu --no_fwd_decls -Xiwyu --error" in run
@@ -721,23 +846,56 @@ def test_mapping_entries(tree, monkeypatch):
         if k.startswith("GIT_"):
             monkeypatch.setenv(k, v)
     cfg = config.load_iwyu(tree.root)
-    entries = iwyu.mapping_entries(cfg, tree.root)
-    spelled = [e["include"][0] for e in entries]
-    assert '"Tensor.hpp"' in spelled and '"cytnx.hpp"' not in spelled
-    # A dir outside any submodule is listed in the project.
-    outside = config.IwyuConfig(
-        configure=(),
-        build_dir="b",
-        headers=(),
-        sources=(),
-        map_headers=(config.MapHeaders("dep", ".hpp", "<dep/public.hpp>"),),
-    )
-    assert json.dumps(iwyu.mapping_entries(outside, tree.root)) == json.dumps(
-        [
-            {"include": ['"private.hpp"', "private", "<dep/public.hpp>", "public"]},
-            {"include": ['"public.hpp"', "private", "<dep/public.hpp>", "public"]},
+    [(table, headers)] = iwyu.mapped_headers(cfg, tree.root)
+    assert table == cfg.map_headers[0]
+    assert "Tensor.hpp" in headers and "cytnx.hpp" not in headers
+
+    def mapped(suffix, to):
+        # A dir outside any submodule is listed in the project.
+        table = config.MapHeaders("dep", suffix, to)
+        outside = config.IwyuConfig(
+            configure=(), build_dir="b", headers=(), sources=(), map_headers=(table,)
+        )
+        return iwyu.mapped_headers(outside, tree.root)
+
+    both = mapped(".hpp", "<dep/public.hpp>")
+    dep = str(tree.root / "dep")
+    for system_dirs, names in (
+        ([], ['"private.hpp"', '"public.hpp"']),
+        ([str(tree.root), dep + "/gone"], ['"private.hpp"', '"public.hpp"']),
+        ([str(tree.root), dep + "/"], ["<private.hpp>", "<public.hpp>"]),
+    ):
+        assert iwyu.mapping_entries(both, tree.root, system_dirs) == [
+            {"include": [name, "private", "<dep/public.hpp>", "public"]}
+            for name in names
         ]
+    # Each table is spelled by its own dir, and neither by the directory above
+    # nor by one below.
+    tables = [
+        (config.MapHeaders(d, ".hpp", "<x.hpp>"), ["sub/a.hpp"])
+        for d in ("dep", "source", "include")
+    ]
+    system_dirs = [dep, str(tree.root / "include/tcapi")]
+    entries = iwyu.mapping_entries(tables, tree.root, system_dirs)
+    assert [e["include"][0] for e in entries] == [
+        "<sub/a.hpp>",
+        '"sub/a.hpp"',
+        '"sub/a.hpp"',
+    ]
+    # A table that lists only the header `to` names maps nothing.
+    [(_, alone)] = mapped("public.hpp", "<public.hpp>")
+    assert alone == []
+
+
+def test_system_dirs_searched(capsys):
+    output = (
+        "Search path: /a (b)/ (system)\nSearch path: /user/ (user)\n"
+        "Search path: /c/ (system)\nAdding mappings from file '/m.imp'.\n"
     )
+    assert iwyu.system_dirs_searched(output) == ["/a (b)/", "/c/"]
+    assert iwyu.system_dirs_searched("Search path: /user/ (user)\n") == []
+    err = stops(capsys, iwyu.system_dirs_searched, "error: unknown argument\n")
+    assert "error: unknown argument" in err
 
 
 @pytest.mark.parametrize(
