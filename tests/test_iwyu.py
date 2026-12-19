@@ -195,6 +195,11 @@ WAYS = {
         False,
     ),
     "-isystem of a link": (options(f"-isystem {LINK}"), ["-isystem "], False),
+    "-iquote of a link and joined -isystem": (
+        options(f"-iquote {LINK}", f"-isystem{CYTNX}"),
+        ["-iquote ", "-isystem"],
+        False,
+    ),
     "-isystem in another letter case": (
         options(f"-isystem {UPPER}"),
         ["-isystem "],
@@ -221,7 +226,7 @@ def test_generated_mapping_however_the_directory_is_given(
         0
     ]["command"]
     found = re.findall(
-        r" (-I|-isystem ?|-idirafter )/\S*(?:/external/Cytnx/include|/link)(?= )",
+        r" (-I|-iquote |-isystem ?|-idirafter )/\S*(?:/external/Cytnx/include|/link)(?= )",
         command,
         re.IGNORECASE,
     )
@@ -864,12 +869,20 @@ def test_mapping_entries(tree, monkeypatch):
 
     both = mapped(".hpp", "<dep/public.hpp>")
     dep = str(tree.root / "dep")
-    for system_dirs, names in (
+    os.symlink("dep", tree.root / "link")
+    quoted, angled = (dep + "/", False), (str(tree.root / "link"), True)
+    above, gone = (str(tree.root), True), (dep + "/gone", True)
+    for searched, names in (
         ([], ['"private.hpp"', '"public.hpp"']),
-        ([str(tree.root), dep + "/gone"], ['"private.hpp"', '"public.hpp"']),
-        ([str(tree.root), dep + "/"], ["<private.hpp>", "<public.hpp>"]),
+        ([above, gone], ['"private.hpp"', '"public.hpp"']),
+        ([above, quoted], ['"private.hpp"', '"public.hpp"']),
+        ([above, angled], ["<private.hpp>", "<public.hpp>"]),
+        (
+            [angled, quoted],
+            ['"private.hpp"', "<private.hpp>", '"public.hpp"', "<public.hpp>"],
+        ),
     ):
-        assert iwyu.mapping_entries(both, tree.root, system_dirs) == [
+        assert iwyu.mapping_entries(both, tree.root, searched) == [
             {"include": [name, "private", "<dep/public.hpp>", "public"]}
             for name in names
         ]
@@ -878,8 +891,8 @@ def test_mapping_entries(tree, monkeypatch):
         (config.MapHeaders(d, ".hpp", "<x.hpp>"), ["sub/a.hpp"])
         for d in ("dep", "source", "include")
     ]
-    system_dirs = [dep, str(tree.root / "include/tcapi")]
-    entries = iwyu.mapping_entries(tables, tree.root, system_dirs)
+    searched = [(dep, True), (str(tree.root / "include/tcapi"), True)]
+    entries = iwyu.mapping_entries(tables, tree.root, searched)
     assert [e["include"][0] for e in entries] == [
         "<sub/a.hpp>",
         '"sub/a.hpp"',
@@ -889,14 +902,17 @@ def test_mapping_entries(tree, monkeypatch):
     assert mapped("public.hpp", "<public.hpp>") == []
 
 
-def test_system_dirs_searched(capsys):
+def test_search_dirs(capsys):
     output = (
         "Search path: /a (b)/ (system)\nSearch path: /user/ (user)\n"
         "Search path: /c/ (system)\nAdding mappings from file '/m.imp'.\n"
     )
-    assert iwyu.system_dirs_searched(output) == ["/a (b)/", "/c/"]
-    assert iwyu.system_dirs_searched("Search path: /user/ (user)\n") == []
-    err = stops(capsys, iwyu.system_dirs_searched, "error: unknown argument\n")
+    assert iwyu.search_dirs(output) == [
+        ("/a (b)/", True),
+        ("/user/", False),
+        ("/c/", True),
+    ]
+    err = stops(capsys, iwyu.search_dirs, "error: unknown argument\n")
     assert "error: unknown argument" in err
 
 

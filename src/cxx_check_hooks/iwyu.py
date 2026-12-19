@@ -119,9 +119,10 @@ def mapped_headers(
     config: IwyuConfig, root: Path
 ) -> list[tuple[MapHeaders, list[str]]]:
     """Each map-headers table with the paths under its dir of the tracked
-    files there that have its suffix, the file `to` names itself excepted; a
-    table with no other file is left out. A dir inside a submodule is listed
-    by a git run in that submodule."""
+    files there that have its suffix, the file `to` names itself excepted. A
+    table whose dir holds that file alone is left out; one whose dir holds
+    none stops the hook. A dir inside a submodule is listed by a git run in
+    that submodule."""
     mapped = []
     for m in config.map_headers:
         sub, under = split_submodule(root, m.dir)
@@ -143,20 +144,23 @@ def mapped_headers(
 def mapping_entries(
     mapped: Sequence[tuple[MapHeaders, Sequence[str]]],
     root: Path,
-    system_dirs: Sequence[str],
+    searched: Sequence[tuple[str, bool]],
 ) -> list[dict[str, list[str]]]:
-    """The mapping of each header of mapped to the `to` of its table, for the
-    name IWYU gives the header when it searches dir: <its path under dir> where
-    dir is one of system_dirs, the directories it searches as system ones, and
-    "its path under dir" elsewhere. The other name is not mapped as well, since
-    IWYU aborts where its own mappings call that one public, as they do
-    <vector>."""
+    """The mapping of each header of mapped to the `to` of its table, for each
+    name IWYU gives the header where it finds it by dir itself, not by a
+    directory above or below: <its path under dir> where it searches dir as a
+    system directory, "its path under dir" where it searches it as another one,
+    and both where it does both, as it can through two spellings of dir.
+    searched is what search_dirs returns; a dir it does not hold is taken as no
+    system directory. A name IWYU does not give is left out, since it aborts
+    where its own mappings call that one public, as they do <vector>."""
     entries = []
     for m, headers in mapped:
-        system = any(same_file(root / m.dir, d) for d in system_dirs)
+        kinds = {system for d, system in searched if same_file(root / m.dir, d)}
         for header in headers:
-            name = f"<{header}>" if system else f'"{header}"'
-            entries.append({"include": [name, "private", m.to, "public"]})
+            for system in sorted(kinds) or [False]:
+                name = f"<{header}>" if system else f'"{header}"'
+                entries.append({"include": [name, "private", m.to, "public"]})
     return entries
 
 
@@ -175,8 +179,9 @@ def mapping_files_read(output: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def system_dirs_searched(output: str) -> list[str]:
-    """The directories the run that printed output searched as system ones."""
+def search_dirs(output: str) -> list[tuple[str, bool]]:
+    """The directories the run that printed output searched, each with whether
+    it searched it as a system one."""
     found = re.findall(r"^Search path: (.*) \((system|user)\)$", output, re.MULTILINE)
     if not found:
         die(
@@ -184,7 +189,7 @@ def system_dirs_searched(output: str) -> list[str]:
             " which decides how it names the headers of `map-headers`; it printed:",
             *output.splitlines(),
         )
-    return [path for path, kind in found if kind == "system"]
+    return [(path, kind == "system") for path, kind in found]
 
 
 # How the line begins that IWYU prints for a mapping file it cannot open, and for
@@ -295,7 +300,7 @@ def main(argv: list[str] | None = None) -> int:
                     config, root, f, f"the mapping file {f}, which IWYU reads,"
                 )
             if mapped:
-                entries = mapping_entries(mapped, root, system_dirs_searched(output))
+                entries = mapping_entries(mapped, root, search_dirs(output))
                 mapping = Path(tmp) / "mapping.imp"
                 mapping.write_text(json.dumps(entries, indent=1))
                 mappings = ["-Xiwyu", f"--mapping_file={mapping}", *mappings]
