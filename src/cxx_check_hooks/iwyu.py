@@ -146,14 +146,14 @@ def mapping_entries(
     root: Path,
     searched: Sequence[tuple[str, bool]],
 ) -> list[dict[str, list[str]]]:
-    """The mapping of each header of mapped to the `to` of its table, for each
-    name IWYU gives the header where it finds it by dir itself, not by a
-    directory above or below: <its path under dir> where it searches dir as a
-    system directory, "its path under dir" where it searches it as another one,
-    and both where it does both, as it can through two spellings of dir.
-    searched is what search_dirs returns; a dir it does not hold is taken as no
-    system directory. A name IWYU does not give is left out, since it aborts
-    where its own mappings call that one public, as they do <vector>."""
+    """The mapping of each header of mapped to the `to` of its table. The
+    header is spelled by its path under dir: <path> where searched, what
+    search_dirs returns, holds dir as a system directory, "path" where it holds
+    dir as another one or not at all, and both ways where it holds both, as it
+    can through two spellings of dir. These are the names IWYU gives a header
+    it finds by dir itself, not by a directory above or below. <path> is
+    written nowhere else, since IWYU aborts where its own mappings call such a
+    name public, as they do <vector>."""
     entries = []
     for m, headers in mapped:
         kinds = {system for d, system in searched if same_file(root / m.dir, d)}

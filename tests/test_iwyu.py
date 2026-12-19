@@ -140,13 +140,18 @@ def failing(q):
     return [x for x in verdict(q)[1] if x.startswith("== ")]
 
 
+def without_table(text):
+    """The text of the fixture's configuration without its map-headers table."""
+    return text[: text.index("[[iwyu.map-headers]]")]
+
+
 def test_generated_mapping_decides_the_verdict(tree):
     commit(tree, INTERNAL)
     o, q = oracle(tree), tree.port_iwyu()
     assert o.returncode == 1 and verdict(q) == verdict(o)
     cfg = tree.root / ".cxx-check-hooks.toml"
     text = cfg.read_text()
-    (tree.tmp / "nomap.toml").write_text(text[: text.index("[[iwyu.map-headers]]")])
+    (tree.tmp / "nomap.toml").write_text(without_table(text))
     # Without the mapping the verdicts swap: the direct include of the
     # internal header passes, and the header using it through <cytnx.hpp> fails.
     without = tree.port_iwyu("--config", str(tree.tmp / "nomap.toml"))
@@ -537,6 +542,14 @@ def test_untracked_refs(tree):
     )
 
 
+def test_untracked_ref_without_a_table(tree):
+    commit(tree, {"main.imp": ref("u.imp")})
+    (tree.root / "u.imp").write_text("[]")
+    cfg = tree.root / ".cxx-check-hooks.toml"
+    cfg.write_text(without_table(cfg.read_text()))
+    before_the_headers(tree, "main.imp", says="needs u.imp, which git does not track")
+
+
 def test_untracked_ref_with_no_header_left(tree):
     commit(tree, {"main.imp": ref("u.imp")})
     (tree.root / "u.imp").write_text("[]")
@@ -552,13 +565,13 @@ def test_listing_run_with_a_mapping_to_read_or_write(tree):
     q = with_mappings(tree, env=env)
     assert q.returncode == 0, q.stdout.decode() + q.stderr.decode()
     assert log.read_text().count("empty.h") == 1
-    # A table that lists only the header `to` names maps nothing, as no table does.
-    text = (tree.root / ".cxx-check-hooks.toml").read_text()
-    table = text[text.index("[[iwyu.map-headers]]") :]
-    for left in (table.replace('".hpp"', '"cytnx.hpp"'), ""):
+    # There is nothing to map for a table that lists only the header `to` names,
+    # nor without a table.
+    cfg = tree.root / ".cxx-check-hooks.toml"
+    text = cfg.read_text()
+    for left in (text.replace('".hpp"', '"cytnx.hpp"'), without_table(text)):
         log.unlink()
-        edit_config(tree, (table, left))
-        table = left
+        cfg.write_text(left)
         q = with_mappings(tree, env=env)
         assert failing(q) == ["== include/tcapi/uses_cytnx.h"], q.stderr.decode()
         assert "empty.h" not in log.read_text()
