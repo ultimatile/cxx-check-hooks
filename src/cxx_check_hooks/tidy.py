@@ -51,6 +51,7 @@ from .common import (
     project_root,
     refresh_database,
     run_started,
+    same_file,
     without_repository,
 )
 from .config import TidyConfig, load_tidy, tidy_dirs
@@ -113,20 +114,13 @@ def _cache_value(build: Path, name: str) -> str:
     return ""
 
 
-def _same(a: str, b: str) -> bool:
-    try:
-        return os.path.samefile(a, b)
-    except OSError:
-        return False
-
-
 def _same_place(a: str, b: str) -> bool:
     """Whether a and b, symbolic links followed, are one path, or name one
     file of one directory but for letter case, which the file system may not
     tell apart."""
     ra, rb = os.path.realpath(a), os.path.realpath(b)
     (da, na), (db, nb) = os.path.split(ra), os.path.split(rb)
-    return ra == rb or (na.casefold() == nb.casefold() and _same(da, db))
+    return ra == rb or (na.casefold() == nb.casefold() and same_file(da, db))
 
 
 def _under_pre_commit() -> bool:
@@ -172,7 +166,7 @@ def _runner_command(runner: str, tidy_path: str) -> list[str]:
     wheel's clang-tidy, with this Python; any other as it says itself."""
     home = _wheel_home()
     own = home is not None and all(
-        _same(os.path.dirname(x), home[1]) for x in (tidy_path, runner)
+        same_file(os.path.dirname(x), home[1]) for x in (tidy_path, runner)
     )
     return [sys.executable, runner] if own and runner.endswith(".py") else [runner]
 
@@ -194,12 +188,12 @@ def main(argv: list[str] | None = None) -> int:
         root = os.path.abspath(a.root)
     else:
         root = str(project)
-    is_project = _same(root, str(project))
+    is_project = same_file(root, str(project))
     default_baseline = os.path.abspath(project / config.baseline)
     baseline = a.baseline if a.baseline is not None else default_baseline
     # Whether FILE is the configured baseline: the same file, or, as while
     # neither exists, the same place.
-    is_default = _same(baseline, default_baseline) or _same_place(
+    is_default = same_file(baseline, default_baseline) or _same_place(
         baseline, default_baseline
     )
     if os.path.isdir(baseline):
@@ -390,7 +384,7 @@ def _self() -> str:
     if os.path.basename(sys.argv[0]) != SELF:
         return f"{shlex.quote(sys.executable)} -m cxx_check_hooks.tidy"
     on_path = find_executable(SELF)
-    if not _under_pre_commit() and on_path and _same(on_path, sys.argv[0]):
+    if not _under_pre_commit() and on_path and same_file(on_path, sys.argv[0]):
         return SELF
     return shlex.quote(os.path.abspath(sys.argv[0]))
 
@@ -690,7 +684,7 @@ def _analyze(
     # --- Configure, and check the compilation database -----------------------
     build_p = Path(build)
     home = _cache_value(build_p, "CMAKE_HOME_DIRECTORY")
-    if not home or not _same(home, root):
+    if not home or not same_file(home, root):
         die(f"{build} was configured from {home or 'an unknown tree'}, not from {root}")
     # compile_commands.json and clang-tidy spell paths the way CMake was
     # configured with them, which differs from DIR and BUILD_DIR when CMake
@@ -698,7 +692,7 @@ def _analyze(
     # symbolic link, so match against CMake's spelling from here on.
     root = home
     cachedir = _cache_value(build_p, "CMAKE_CACHEFILE_DIR")
-    if cachedir and _same(cachedir, build):
+    if cachedir and same_file(cachedir, build):
         build = cachedir
     build_p = Path(build)
     rb, bb = os.fsencode(root) + b"/", os.fsencode(build) + b"/"
@@ -745,7 +739,7 @@ def _analyze(
     # clang-tidy runs each command in its directory and reports a relative
     # path from there; the warning parser reads such paths from BUILD_DIR.
     for d in sorted({e[2] for e in selected}):
-        if not _same(os.fsdecode(d), build):
+        if not same_file(os.fsdecode(d), build):
             die(
                 f"a selected source compiles in {os.fsdecode(d)}, not in {build}, where this script reads relative warning paths from"
             )
@@ -893,7 +887,7 @@ def _analyze(
             die(
                 f"clang-tidy reported a warning in {os.fsdecode(reported)}, which is not a file seen from {build}"
             )
-        if not _same(r, os.fsdecode(path)):
+        if not same_file(r, os.fsdecode(path)):
             die(
                 f"clang-tidy reported a warning in {os.fsdecode(reported)}, which this script reads as {os.fsdecode(path)}, another file, as past a symbolic link"
             )
