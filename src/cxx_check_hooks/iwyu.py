@@ -119,10 +119,9 @@ def mapped_headers(
     config: IwyuConfig, root: Path
 ) -> list[tuple[MapHeaders, list[str]]]:
     """Each map-headers table with the paths under its dir of the tracked
-    files there that have its suffix, the file `to` names itself excepted. A
-    table whose dir holds that file alone is left out; one whose dir holds
-    none stops the hook. A dir inside a submodule is listed by a git run in
-    that submodule."""
+    files there that have its suffix, but for the path `to` holds. A table with
+    that path alone is left out, and one with no path at all stops the hook. A
+    dir inside a submodule is listed by a git run in that submodule."""
     mapped = []
     for m in config.map_headers:
         sub, under = split_submodule(root, m.dir)
@@ -151,9 +150,9 @@ def mapping_entries(
     search_dirs returns, holds dir as a system directory, "path" where it holds
     dir as another one or not at all, and both ways where it holds both, as it
     can through two spellings of dir. These are the names IWYU gives a header
-    it finds by dir itself, not by a directory above or below. <path> is
-    written nowhere else, since IWYU aborts where its own mappings call such a
-    name public, as they do <vector>."""
+    where dir is the deepest directory it searches that holds the header.
+    <path> is written nowhere else, since IWYU aborts where its own mappings
+    call such a name public, as they do <vector>."""
     entries = []
     for m, headers in mapped:
         kinds = {system for d, system in searched if same_file(root / m.dir, d)}
