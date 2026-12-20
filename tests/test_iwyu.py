@@ -178,8 +178,8 @@ def options(*args):
     return f"target_compile_options(tcapi PRIVATE {given})\n"
 
 
-# The ways a build can give the directory: the lines of its CMakeLists.txt, the
-# options its compile commands then hold, and whether CPLUS_INCLUDE_PATH, which
+# Ways a build can give the directory, each with the lines of its CMakeLists.txt,
+# the options its compile commands then hold, and whether CPLUS_INCLUDE_PATH, which
 # makes it a system directory, names it too.
 WAYS = {
     "-I": (options(f"-I{CYTNX}"), ["-I"], False),
@@ -218,6 +218,8 @@ WAYS = {
 def test_generated_mapping_however_the_directory_is_given(
     tree, lines, passed, variable
 ):
+    # The original is not run: it maps "Tensor.hpp" alone, so its verdicts differ
+    # where IWYU searches the directory as a system one.
     if UPPER in lines and not (tree.root / "external/CYTNX").exists():
         pytest.skip("the file system tells letter cases apart")
     os.symlink("external/Cytnx/include", tree.root / "link")
