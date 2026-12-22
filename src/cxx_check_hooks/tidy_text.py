@@ -479,10 +479,16 @@ def canon(p: bytes) -> bytes:
     return b"/".join(stack)
 
 
+def absolute(p: bytes, cwd: bytes) -> bytes:
+    """The path p, a relative one read from cwd, without the steps canon
+    drops."""
+    return canon(p if p.startswith(b"/") else cwd + b"/" + p)
+
+
 def _emit(line: bytes, cwd: bytes) -> tuple[tuple[bytes, bytes], tuple[bytes, ...]]:
     m = _WARNING.search(line)
     orig = line[: m.start()]
-    path = canon(orig if orig.startswith(b"/") else cwd + b"/" + orig)
+    path = absolute(orig, cwd)
     pos = line[m.start() + 1 : m.end()][: -len(b": warning: ")]
     lc = pos.split(b":")
     rest = line[m.end() :]
@@ -495,7 +501,7 @@ def _emit(line: bytes, cwd: bytes) -> tuple[tuple[bytes, bytes], tuple[bytes, ..
 def parse_warnings(
     raw: bytes, cwd: bytes
 ) -> tuple[list[tuple[bytes, ...]], set[tuple[bytes, bytes]]]:
-    """The distinct warnings in run-clang-tidy's output, each as (path, line,
+    """The warnings in run-clang-tidy's output, each once as (path, line,
     column, checks, message), sorted, and the (reported, canonical) path
     pairs. A relative path is read from cwd.
 
@@ -536,6 +542,123 @@ def parse_warnings(
             best = line if _CHECKS.search(line) else b""
     finish()
     return sorted(warnings, key=lambda w: b"\t".join(w)), paths
+
+
+# The location in the name of an unnamed type or a lambda: `(lambda at P:L:C)`,
+# and `(unnamed struct at P:L:C)` in LLVM 21, `struct (unnamed at P:L:C)` in
+# LLVM 23. P is spelled as clang opened the file, so it can be relative.
+_DECLARED = (
+    rb"(?P<declared>\((?:lambda|(?:unnamed|anonymous)(?: [a-z_]+)?) at )"
+    rb"(?P<file>.+?)(?P<at>(?::[0-9]+){2})(?=\))"
+)
+# clang's builtin headers, which each clang-tidy brings, wherever it is.
+_BUILTIN_DIR = re.compile(rb".*/lib[^/]*/clang/[^/]+/include/")
+
+
+class KeyPaths:
+    """Writes the paths of `warning` keys, so that a key names neither where
+    the tree, the build directory or a dependency lies nor a line of a file.
+
+    A path is written as norm writes it, the directories themselves as <root>
+    and <build>; a file outside both as <include>/<path>, by its path under the
+    deepest include directory that holds it, else by its path from the one its
+    spelling passes through, as in <include>/../src/x.h; any other as it is,
+    absolute. build and root end with /; the include directories are as the
+    options spell them, a relative one read from build."""
+
+    def __init__(self, build: bytes, root: bytes, includes: Iterable[bytes]):
+        self.build, self.root = build, root
+        spelled = list(includes)
+        self.includes = {
+            absolute(d, build).rstrip(b"/") + b"/" for d in spelled if d != b""
+        }
+        # A directory can hold a character that would end a path in a message,
+        # such as a space, so these are matched whole, the longest first.
+        known = {d.rstrip(b"/") for d in (build, root, *self.includes, *spelled)}
+        whole = [
+            re.escape(d)
+            for d in sorted(known, key=len, reverse=True)
+            if d.startswith(b"/")
+        ]
+        self._message_path = re.compile(
+            _DECLARED
+            + rb"|(?<![\w.~+>/-])(?P<path>(?:"
+            + b"|".join([*whole, b"/"])
+            + rb")[^\s'\"()<>,;:]*)(?P<line>(?::[0-9]+){0,2})"
+        )
+
+    def path(self, p: bytes) -> bytes:
+        """The path p, spelled as clang reports it, as a key writes it."""
+        full = absolute(p, self.build)
+        if full + b"/" == self.build:
+            return b"<build>"
+        if full + b"/" == self.root:
+            return b"<root>"
+        named = norm(full, self.build, self.root)
+        if named != full:
+            return named
+        holding = [d for d in self.includes if full.startswith(d)]
+        builtin = _BUILTIN_DIR.match(full)
+        if builtin:
+            holding.append(builtin.group(0))
+        if holding:
+            return b"<include>/" + full[len(max(holding, key=len)) :]
+        steps = (p if p.startswith(b"/") else self.build + p).split(b"/")
+        for i in range(len(steps) - 1, 0, -1):
+            if canon(b"/".join(steps[:i])) + b"/" in self.includes:
+                return b"<include>/" + canon(b"/".join(steps[i:]))
+        return full
+
+    def files(self, paths: Iterable[tuple[bytes, bytes]]) -> dict[bytes, bytes]:
+        """The one name of each file, by its canonical path, from the
+        (reported, canonical) pairs parse_warnings returns: of the names its
+        spellings give, one that is not absolute, with the fewest .. steps,
+        the first in byte order."""
+        names: dict[bytes, list[bytes]] = {}
+        for reported, path in paths:
+            names.setdefault(path, []).append(self.path(reported))
+        return {
+            path: min(
+                found, key=lambda n: (n.startswith(b"/"), n.split(b"/").count(b".."), n)
+            )
+            for path, found in names.items()
+        }
+
+    def message(self, msg: bytes) -> bytes:
+        """msg as a key writes it: its paths by path(), without the line and
+        column after them. Its paths are those after a type's `at`, and what
+        starts with / after no character of a path and lies in a directory
+        this knows."""
+        return self._rewrite(msg, key=True)
+
+    def identity(self, msg: bytes) -> bytes:
+        """msg with the paths message() rewrites made absolute, their lines
+        and columns kept: equal for one message that spells a file two ways."""
+        return self._rewrite(msg, key=False)
+
+    def _rewrite(self, msg: bytes, key: bool) -> bytes:
+        def written(m: re.Match[bytes]) -> bytes:
+            if m["declared"] is not None:
+                if key:
+                    return m["declared"] + self.path(m["file"])
+                return m["declared"] + absolute(m["file"], self.build) + m["at"]
+            name, full = self.path(m["path"]), absolute(m["path"], self.build)
+            if name == full:
+                return m[0]
+            return name if key else full + m["line"]
+
+        return self._message_path.sub(written, msg)
+
+
+def distinct_warnings(
+    warnings: Iterable[tuple[bytes, ...]], paths: KeyPaths
+) -> list[tuple[bytes, ...]]:
+    """The warnings, in their order, without those that differ from an earlier
+    one only in how the message spells a path."""
+    first: dict[tuple[bytes, ...], tuple[bytes, ...]] = {}
+    for w in warnings:
+        first.setdefault((*w[:4], paths.identity(w[4])), w)
+    return list(first.values())
 
 
 def analyzed_count(raw: bytes) -> bytes | None:
@@ -611,18 +734,18 @@ def parse_suppressed(
 
 
 def warning_key(
-    warning: tuple[bytes, ...], line_text: bytes | None, build: bytes, root: bytes
+    file: bytes, warning: tuple[bytes, ...], line_text: bytes | None, paths: KeyPaths
 ) -> bytes:
-    """The baseline key of one warning: file, checks, message and the text
-    of the flagged line."""
-    path, _, _, checks, msg = warning
+    """The baseline key of one warning: file, its file's name in keys, the
+    checks, the message and the text of the flagged line."""
+    _, _, _, checks, msg = warning
     return (
         b"warning\t"
-        + norm(path, build, root)
+        + file
         + b"\t"
         + checks
         + b"\t"
-        + msg
+        + paths.message(msg)
         + b"\t"
         + or_dash(trim(line_text if line_text is not None else b""))
     )

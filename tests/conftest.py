@@ -253,7 +253,8 @@ def project(tmp_path):
 
 
 def body(baseline: Path) -> bytes:
-    """A baseline without its header line, the one intended difference."""
+    """A baseline without its header line, the one intended difference where
+    no warning lies outside the project or names a path in its message."""
     return baseline.read_bytes().split(b"\n", 1)[1]
 
 

@@ -152,11 +152,11 @@ The configuration comes from the tree you run in, also for the base worktree. A 
 
 `--update` writes, after a header line, clang-tidy's version line, `config` lines holding each source's `-D`, `-U`, `-std`, `-include`, `-include-pch` and `-imacros` options (CMake's `-Xclang` forms of `-include` and `-include-pch` included), and counts of these keys:
 
-- `warning`: the file, the checks, the message and the text of the flagged line, without its line number, so moving code changes no key;
+- `warning`: the file, the checks, the message and the text of the flagged line, without its line number or the line numbers of the files the message names, so moving code changes no key;
 - `nolint`: the file, the directive's line, and the line it covers, or for a `NOLINTBEGIN` block a checksum of the lines up to its `NOLINTEND`;
 - `suppressed`: each source's count of diagnostics NOLINT directives suppress in its translation unit.
 
-Paths are relative to the analyzed tree, and the build directory is written `<build>`; in the `config` lines' options, the analyzed tree is written `<root>`. A warning in a header counts once, however many sources include it. `--check` compares nothing when the version differs, or when a source present on both sides has different options, because the counts would then differ for reasons other than the code; otherwise it prints each key whose count changed, with the change.
+Paths are relative to the analyzed tree, and the build directory is written `<build>`; in the `config` lines' options, and where a message names the directory itself, the analyzed tree is written `<root>`. In a `warning` key, a file outside both is written `<include>/<path>`, by its path under the deepest directory of the include search that holds it, so the key does not name where a dependency is installed. A file that a header includes from outside those directories, as by `#include "../src/x.hpp"`, is written by its path from the header's one, `<include>/../src/x.hpp`. The paths in a message are written the same way. A warning in a header counts once, however many sources include it and however they spell its path. `--check` compares nothing when the version differs, or when a source present on both sides has different options, because the counts would then differ for reasons other than the code; otherwise it prints each key whose count changed, with the change.
 
 ### NOLINT directives
 
@@ -174,6 +174,8 @@ code; // NOLINT(<checks>): <reason>
 ### Limits
 
 The check does not see a warning that replaces a fixed one with the same file, check, message and line text, nor one suppressed diagnostic replacing another under the same directives with every count unchanged, nor, in the rare case that the block's checksum collides, an edit inside a `NOLINTBEGIN` block. It records only the options named above, not, for example, `-O` or `-f` options, nor the versions of dependencies or of the standard library; a change in those can change the warnings.
+
+In a `warning` key, headers with one path under two include directories, such as a `config.hpp` of each of two dependencies, are one file, so a warning that replaces one in the other goes unseen as above. A file included from outside the include directories other than by a header in one of them, as by `#include "/abs/x.h"`, is keyed by its absolute path, so its key changes with that path.
 
 The parsing assumes a build whose selected compile commands run in the build directory and use no response file, and the `run-clang-tidy` output of LLVM 21 or 23. It also assumes that source text does not imitate clang-tidy's own output: a diagnostic message that spans lines can be misread if one of its lines looks like a `file:L:C: warning:` line, a source excerpt line such as `   12 | `, or a check list such as `[module-check]`. A line holding a NUL byte is read up to that byte. Outside these bounds the hook stops where it can tell, and may otherwise miss a change.
 

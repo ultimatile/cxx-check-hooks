@@ -110,17 +110,16 @@ def compile_options(
     return distinct.pop()
 
 
-def named_dirs(
+def spelled_dirs(
     options: Sequence[str],
-    directory: str,
     separate: Sequence[str] = INCLUDE_DIR_OPTIONS,
     joined: Sequence[str] = JOINED_INCLUDE_DIR_OPTIONS,
-) -> set[str]:
-    """The directories the options themselves name for the include search:
-    the argument after an option in separate, and the rest of an argument
-    that starts with an option in joined, as -I/path does, an argument equal
-    to an option in separate excepted."""
-    dirs = set()
+) -> list[str]:
+    """The directories the options themselves name for the include search, as
+    they spell them: the argument after an option in separate, and the rest of
+    an argument that starts with an option in joined, as -I/path does, an
+    argument equal to an option in separate excepted."""
+    dirs = []
     rest = iter(options)
     for arg in rest:
         if arg in separate:
@@ -128,8 +127,19 @@ def named_dirs(
         else:
             value = next((arg[len(f) :] for f in joined if arg.startswith(f)), "")
         if value:
-            dirs.add(resolve(directory, value))
+            dirs.append(value)
     return dirs
+
+
+def named_dirs(
+    options: Sequence[str],
+    directory: str,
+    separate: Sequence[str] = INCLUDE_DIR_OPTIONS,
+    joined: Sequence[str] = JOINED_INCLUDE_DIR_OPTIONS,
+) -> set[str]:
+    """The directories spelled_dirs gives, read from directory and made
+    canonical."""
+    return {resolve(directory, d) for d in spelled_dirs(options, separate, joined)}
 
 
 def without_isystem(options: Sequence[str]) -> list[str]:
