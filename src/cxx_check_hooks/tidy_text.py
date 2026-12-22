@@ -556,16 +556,16 @@ _BUILTIN_DIR = re.compile(rb".*/lib[^/]*/clang/[^/]+/include/")
 
 
 class KeyPaths:
-    """Writes the paths of `warning` keys, so that a key names neither where
-    the tree, the build directory or a dependency lies nor a line of a file.
+    """Writes the paths of `warning` keys, so that they name neither where the
+    tree, the build directory or a dependency lies nor a line of a file.
 
     A path is written as norm writes it, the tree, the build directory and an
     include directory themselves as <root>, <build> and <include>; a file
-    outside the first two as <include>/<path>, by its path under the
-    deepest include directory that holds it, else by its path from the one its
-    spelling passes through, as in <include>/../src/x.h; any other as it is,
-    absolute. The include directories are as the options spell them, a relative
-    one read from build."""
+    outside the first two as <include>/<path>, by its path under the deepest
+    include directory that holds it, else by its path from the one its spelling
+    passes through, as in <include>/../src/x.h; any other as it is, absolute.
+    The include directories are as the options spell them, a relative one read
+    from build."""
 
     def __init__(self, build: bytes, root: bytes, includes: Iterable[bytes]):
         self.build = build.rstrip(b"/") + b"/"
@@ -582,15 +582,18 @@ class KeyPaths:
             for d in sorted(known, key=len, reverse=True)
             if d.startswith(b"/")
         ]
+        # The paths of a message: those after a type's `at`, and what starts
+        # with / after no character of a path, up to a space, a quote, a bracket
+        # or one of , ; : past a known directory's own name.
         self._message_path = re.compile(
             _DECLARED
             + rb"|(?<![\w.~+>/-])(?P<path>(?:"
             + b"|".join([*whole, b"/"])
-            + rb")[^\s'\"()<>,;:]*)(?P<line>(?::[0-9]+){0,2})"
+            + rb")[^\s'\"()<>\[\]{},;:]*)(?P<line>(?::[0-9]+){0,2})"
         )
 
     def path(self, p: bytes) -> bytes:
-        """The path p, spelled as clang reports it, as a key writes it."""
+        """The name that p, one spelling of a file, gives it in keys."""
         full = absolute(p, self.build)
         if full + b"/" == self.build:
             return b"<build>"
@@ -613,56 +616,63 @@ class KeyPaths:
                 return b"<include>/" + canon(b"/".join(steps[i:]))
         return full
 
-    def files(self, paths: Iterable[tuple[bytes, bytes]]) -> dict[bytes, bytes]:
-        """The one name of each file, by its canonical path, from the
-        (reported, canonical) pairs parse_warnings returns: of the names its
-        spellings give, one that is not absolute, with the fewest .. steps,
-        the first in byte order."""
-        names: dict[bytes, list[bytes]] = {}
-        for reported, path in paths:
-            names.setdefault(path, []).append(self.path(reported))
+    def names(
+        self,
+        warnings: Iterable[tuple[bytes, ...]],
+        paths: Iterable[tuple[bytes, bytes]],
+    ) -> dict[bytes, bytes]:
+        """The one name in keys of each file the warnings are in or name in
+        their messages, by its canonical path; warnings and paths are what
+        parse_warnings returns. Of the names a file's spellings give, it is one
+        that is not absolute, with the fewest .. steps, the first in byte
+        order."""
+        spellings = {reported for reported, _ in paths}
+        for w in warnings:
+            for m in self._message_path.finditer(w[4]):
+                spellings.add(m["file"] or m["path"])
+        found: dict[bytes, list[bytes]] = {}
+        for p in spellings:
+            found.setdefault(absolute(p, self.build), []).append(self.path(p))
         return {
-            path: min(
-                found, key=lambda n: (n.startswith(b"/"), n.split(b"/").count(b".."), n)
+            full: min(
+                given, key=lambda n: (n.startswith(b"/"), n.split(b"/").count(b".."), n)
             )
-            for path, found in names.items()
+            for full, given in found.items()
         }
 
-    def message(self, msg: bytes) -> bytes:
-        """msg as a key writes it: its paths by path(), without the line and
-        column after them. Its paths are those after a type's `at`, and what
-        starts with /, after no character of a path, and is in a directory
-        path() has a name for. The latter end at a space, a quote, a bracket
-        or one of , ; : past that directory's own name."""
-        return self._rewrite(msg, key=True)
+    def message(self, msg: bytes, names: dict[bytes, bytes]) -> bytes:
+        """The message msg of a warning names was made from, as a key writes
+        it: its paths by their names, without the line and column after them. A
+        path that is no type's location and whose name is absolute stays as it
+        is."""
+        return self._rewrite(msg, names, key=True)
 
-    def identity(self, msg: bytes) -> bytes:
-        """msg with the paths message() rewrites made absolute, their lines
-        and columns kept: equal for one message that spells a file two ways."""
-        return self._rewrite(msg, key=False)
+    def identity(self, msg: bytes, names: dict[bytes, bytes]) -> bytes:
+        """msg with the paths message() rewrites made canonical, and the lines
+        and columns after them kept: equal for two messages that differ only in
+        the . and .. steps of those paths."""
+        return self._rewrite(msg, names, key=False)
 
-    def _rewrite(self, msg: bytes, key: bool) -> bytes:
+    def _rewrite(self, msg: bytes, names: dict[bytes, bytes], key: bool) -> bytes:
         def written(m: re.Match[bytes]) -> bytes:
+            full = absolute(m["file"] or m["path"], self.build)
             if m["declared"] is not None:
-                if key:
-                    return m["declared"] + self.path(m["file"])
-                return m["declared"] + absolute(m["file"], self.build) + m["at"]
-            name, full = self.path(m["path"]), absolute(m["path"], self.build)
-            if name == full:
+                return m["declared"] + (names[full] if key else full + m["at"])
+            if names[full] == full:
                 return m[0]
-            return name if key else full + m["line"]
+            return names[full] if key else full + m["line"]
 
         return self._message_path.sub(written, msg)
 
 
 def distinct_warnings(
-    warnings: Iterable[tuple[bytes, ...]], paths: KeyPaths
+    warnings: Iterable[tuple[bytes, ...]], paths: KeyPaths, names: dict[bytes, bytes]
 ) -> list[tuple[bytes, ...]]:
     """The warnings, in their order, without those that differ from an earlier
-    one only in how the message spells a path."""
+    one only in the message, and there only as paths.identity() leaves out."""
     first: dict[tuple[bytes, ...], tuple[bytes, ...]] = {}
     for w in warnings:
-        first.setdefault((*w[:4], paths.identity(w[4])), w)
+        first.setdefault((*w[:4], paths.identity(w[4], names)), w)
     return list(first.values())
 
 
@@ -739,18 +749,21 @@ def parse_suppressed(
 
 
 def warning_key(
-    file: bytes, warning: tuple[bytes, ...], line_text: bytes | None, paths: KeyPaths
+    warning: tuple[bytes, ...],
+    line_text: bytes | None,
+    paths: KeyPaths,
+    names: dict[bytes, bytes],
 ) -> bytes:
-    """The baseline key of one warning: file, its file's name in keys, the
-    checks, the message and the text of the flagged line."""
-    _, _, _, checks, msg = warning
+    """The baseline key of one warning: file, checks, message and the text
+    of the flagged line, names being what paths.names() gave for it."""
+    path, _, _, checks, msg = warning
     return (
         b"warning\t"
-        + file
+        + names[path]
         + b"\t"
         + checks
         + b"\t"
-        + paths.message(msg)
+        + paths.message(msg, names)
         + b"\t"
         + or_dash(trim(line_text if line_text is not None else b""))
     )

@@ -27,7 +27,7 @@ from .common import die, run_checked
 
 # Options that name an include directory as their next argument, and the two
 # whose joined form, as in -I/path, is read too, the form CMake writes them in.
-# Matching only these keeps an option such as -iframeworkwithsysroot from being
+# Matching only these, as is the default, keeps -iframeworkwithsysroot from being
 # read as -iframework.
 INCLUDE_DIR_OPTIONS = ("-I", "-isystem", "-iquote", "-idirafter", "-iframework", "-F")
 JOINED_INCLUDE_DIR_OPTIONS = ("-I", "-F")

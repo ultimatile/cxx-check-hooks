@@ -306,6 +306,14 @@ def key_paths(*includes, build=B, root=R):
     return tt.KeyPaths(build, root, includes)
 
 
+def warned(msg, path=R + b"include/t.h", line=b"7"):
+    return (path, line, b"5", b"a-b", msg)
+
+
+def key_message(k, msg):
+    return k.message(msg, k.names([warned(msg)], ()))
+
+
 @pytest.mark.parametrize(
     "includes, p, expected",
     [
@@ -373,8 +381,14 @@ def test_key_path_does_not_name_the_prefix():
 def test_one_name_for_a_file_of_several_spellings(reported, expected):
     k = key_paths(DEP, DEP + b"/sub", b"/opt/z", b"/opt/a/b")
     for order in (reported, reported[::-1]):
-        pairs = [(p, tt.canon(p)) for p in order]
-        assert k.files(pairs) == {b"/opt/dep-1.0/src/x.h": expected}
+        names = {b"/opt/dep-1.0/src/x.h": expected}
+        assert k.names([], [(p, tt.canon(p)) for p in order]) == names
+        in_messages = [warned(b"(unnamed at " + p + b":3:4)") for p in order]
+        assert k.names(in_messages, []) == names
+        # Whichever spelling a message has, it writes that name.
+        for w in in_messages:
+            assert k.message(w[4], names) == b"(unnamed at " + expected + b")"
+        assert len(tt.distinct_warnings(in_messages, k, names)) == 1
 
 
 @pytest.mark.parametrize(
@@ -410,6 +424,7 @@ def test_one_name_for_a_file_of_several_spellings(reported, expected):
         (b"/opt/./dep-1.0/include/x.h", b"<include>/x.h"),
         (b"in '/r/root' and /b/build", b"in '<root>' and <build>"),
         (b"in '/opt/dep-1.0/include'", b"in '<include>'"),
+        (b"[/r/root] {/r/root/a.cpp:3} </b/build>", b"[<root>] {a.cpp} <<build>>"),
         # Read up to a space past the directory's name.
         (b"'/r/root/my dir/x.h:3:4'", b"'my dir/x.h:3:4'"),
         # Only a type's location is read when relative.
@@ -424,18 +439,14 @@ def test_one_name_for_a_file_of_several_spellings(reported, expected):
 )
 def test_key_message(msg, expected):
     k = key_paths(DEP, b"/opt/my deps/c++ (1)")
-    assert k.message(msg) == expected
+    assert key_message(k, msg) == expected
 
 
 def test_key_message_in_a_tree_with_special_characters():
     k = key_paths(build=b"/w/my c++ (1)/build/", root=b"/w/my c++ (1)/")
-    assert k.message(b"'/w/my c++ (1)/a.cpp'") == b"'a.cpp'"
-    assert k.message(b"/w/my c++ (1)/build is here") == b"<build> is here"
-    assert k.message(b"/w/my c++ (1)2/a.cpp") == b"/w/my c++ (1)2/a.cpp"
-
-
-def warned(msg, path=R + b"include/t.h", line=b"7"):
-    return (path, line, b"5", b"a-b", msg)
+    assert key_message(k, b"'/w/my c++ (1)/a.cpp'") == b"'a.cpp'"
+    assert key_message(k, b"/w/my c++ (1)/build is here") == b"<build> is here"
+    assert key_message(k, b"/w/my c++ (1)2/a.cpp") == b"/w/my c++ (1)2/a.cpp"
 
 
 def test_distinct_warnings():
@@ -456,7 +467,8 @@ def test_distinct_warnings():
         warned(b"(lambda at /opt/other/include/x.h:3:4)"),
         warned(b"(lambda at " + DEP + b"/x.h:3:4)", path=R + b"include/u.h"),
     ]
-    assert tt.distinct_warnings([*two_routes, *bare, *apart], k) == [
+    warnings = [*two_routes, *bare, *apart]
+    assert tt.distinct_warnings(warnings, k, k.names(warnings, ())) == [
         two_routes[0],
         bare[0],
         *apart,
@@ -474,10 +486,10 @@ def test_moving_lines_changes_no_key():
             for route in (b"", b"../source/")
         )
         warnings, paths = tt.parse_warnings(raw, B[:-1])
-        names = k.files(paths)
+        names = k.names(warnings, paths)
         return tt.count_keys(
-            tt.warning_key(names[w[0]], w, b"code", k)
-            for w in tt.distinct_warnings(warnings, k)
+            tt.warning_key(w, b"code", k, names)
+            for w in tt.distinct_warnings(warnings, k, names)
         )
 
     assert keys(0) == [
@@ -489,10 +501,11 @@ def test_moving_lines_changes_no_key():
 def test_warning_key():
     w = (DEP + b"/x.h", b"3", b"1", b"a-b", b"in /r/root/a.h:3")
     k = key_paths(DEP)
+    names = k.names([w], [(w[0], w[0])])
     key = b"warning\t<include>/x.h\ta-b\tin a.h\t"
-    assert tt.warning_key(b"<include>/x.h", w, b"  code\r", k) == key + b"code"
-    assert tt.warning_key(b"<include>/x.h", w, b"   ", k) == key + b"-"
-    assert tt.warning_key(b"<include>/x.h", w, None, k) == key + b"-"
+    assert tt.warning_key(w, b"  code\r", k, names) == key + b"code"
+    assert tt.warning_key(w, b"   ", k, names) == key + b"-"
+    assert tt.warning_key(w, None, k, names) == key + b"-"
 
 
 def test_count_keys_and_diff():

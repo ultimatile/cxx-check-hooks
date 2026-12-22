@@ -910,8 +910,8 @@ def _analyze(
             )
 
     # The listing, the counts and the keys all come from these.
-    warnings = tt.distinct_warnings(warnings, key_paths)
-    file_names = key_paths.files(paths)
+    names = key_paths.names(warnings, paths)
+    warnings = tt.distinct_warnings(warnings, key_paths, names)
 
     # For finding a warning on this machine, the listing keeps the path of a
     # file outside DIR and BUILD_DIR.
@@ -943,10 +943,7 @@ def _analyze(
         n = int(w[1])
         warning_keys.append(
             tt.warning_key(
-                file_names[w[0]],
-                w,
-                lines[n - 1] if 1 <= n <= len(lines) else None,
-                key_paths,
+                w, lines[n - 1] if 1 <= n <= len(lines) else None, key_paths, names
             )
         )
     try:

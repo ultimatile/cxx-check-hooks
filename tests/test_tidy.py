@@ -982,10 +982,11 @@ def dependent(project):
                 f"HeaderFilterRegex: '.*'\nSystemHeaders: {str(system_headers).lower()}\n",
                 "extra.cmake": 'set(DEP "" CACHE STRING "")\n'
                 "set_target_properties(fixture PROPERTIES CXX_STANDARD 20)\n"
-                "target_include_directories(fixture PRIVATE ${CMAKE_SOURCE_DIR}/${DEP})\n",
+                "target_include_directories(fixture PRIVATE ${CMAKE_SOURCE_DIR}/${DEP})\n"
+                "target_compile_options(fixture PRIVATE -iquote${CMAKE_SOURCE_DIR}/${DEP}/../quoted)\n",
                 "include/fixture/shared.hpp": "#pragma once\n#pragma message(__FILE__)\n"
                 "inline int shared() {\n  struct { double v; int r; } s{1.0, 2};\n  return s.r;\n}\n",
-                "source/a.cpp": "#include <stddef.h>\n#include <dep.hpp>\n"
+                "source/a.cpp": '#include <stddef.h>\n#include <dep.hpp>\n#include "quoted.hpp"\n'
                 '#include "../include/fixture/shared.hpp"\n'
                 "int f() {\n  struct { double v; int r; } s{1.0, 2};\n  return s.r + shared() + dep();\n}\n",
                 "source/b.cpp": '#include "fixture/shared.hpp"\nint g() { return shared(); }\n',
@@ -1010,6 +1011,7 @@ def write_dependency(prefix):
         {
             "include/dep.hpp": '#pragma once\n#include "../src/deep.hpp"\n'
             "inline int dep() {\n  struct { double v; int r; } s{1.0, 2};\n  return s.r;\n}\n",
+            "quoted/quoted.hpp": "#pragma once\ninline int *quoted() { return 0; }\n",
             "src/deep.hpp": "#pragma once\ninline int *deep() { return 0; }\n",
         },
     )
@@ -1040,13 +1042,14 @@ def test_keys_hold_no_place(dependent, tmp_path):
     assert warnings_of(p) == [
         ("1", "<include>/../src/deep.hpp", "use nullptr"),
         ("1", "<include>/dep.hpp", struct.format("<include>/dep.hpp")),
+        ("1", "<include>/quoted.hpp", "use nullptr"),
         ("1", shared, shared),
         ("1", shared, struct.format(shared)),
         ("1", "source/a.cpp", struct.format("source/a.cpp")),
     ]
-    assert b": 5 warnings, " in printed
+    assert b": 6 warnings, " in printed
     listing = (p.root / "build/clang-tidy-warnings.txt").read_text().splitlines()
-    assert len(listing) == 5
+    assert len(listing) == 6
     # The listing says where the file is.
     assert any(x.startswith(f"{tmp_path}/opt/dep/include/dep.hpp:4:") for x in listing)
 
