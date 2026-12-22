@@ -559,15 +559,17 @@ class KeyPaths:
     """Writes the paths of `warning` keys, so that a key names neither where
     the tree, the build directory or a dependency lies nor a line of a file.
 
-    A path is written as norm writes it, the directories themselves as <root>
-    and <build>; a file outside both as <include>/<path>, by its path under the
+    A path is written as norm writes it, the tree, the build directory and an
+    include directory themselves as <root>, <build> and <include>; a file
+    outside the first two as <include>/<path>, by its path under the
     deepest include directory that holds it, else by its path from the one its
     spelling passes through, as in <include>/../src/x.h; any other as it is,
-    absolute. build and root end with /; the include directories are as the
-    options spell them, a relative one read from build."""
+    absolute. The include directories are as the options spell them, a relative
+    one read from build."""
 
     def __init__(self, build: bytes, root: bytes, includes: Iterable[bytes]):
-        self.build, self.root = build, root
+        self.build = build.rstrip(b"/") + b"/"
+        self.root = root.rstrip(b"/") + b"/"
         spelled = list(includes)
         self.includes = {
             absolute(d, build).rstrip(b"/") + b"/" for d in spelled if d != b""
@@ -597,6 +599,8 @@ class KeyPaths:
         named = norm(full, self.build, self.root)
         if named != full:
             return named
+        if full + b"/" in self.includes:
+            return b"<include>"
         holding = [d for d in self.includes if full.startswith(d)]
         builtin = _BUILTIN_DIR.match(full)
         if builtin:
@@ -627,8 +631,9 @@ class KeyPaths:
     def message(self, msg: bytes) -> bytes:
         """msg as a key writes it: its paths by path(), without the line and
         column after them. Its paths are those after a type's `at`, and what
-        starts with / after no character of a path and lies in a directory
-        this knows."""
+        starts with /, after no character of a path, and is in a directory
+        path() has a name for. The latter end at a space, a quote, a bracket
+        or one of , ; : past that directory's own name."""
         return self._rewrite(msg, key=True)
 
     def identity(self, msg: bytes) -> bytes:

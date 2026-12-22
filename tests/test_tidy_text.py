@@ -337,6 +337,13 @@ def test_key_path(includes, p, expected):
     assert key_paths(*includes).path(p) == expected
 
 
+def test_key_paths_reads_directories_without_a_final_slash():
+    k = key_paths(build=B[:-1], root=R[:-1])
+    assert k.path(R + b"a.cpp") == b"a.cpp"
+    assert k.path(R[:-1] + b"2/a.cpp") == R[:-1] + b"2/a.cpp"
+    assert k.path(b"x.h") == b"<build>/x.h"
+
+
 def test_key_path_does_not_name_the_prefix():
     def name(prefix):
         k = key_paths(prefix + b"/include", b"/usr/include")
@@ -350,17 +357,21 @@ def test_key_path_does_not_name_the_prefix():
     [
         # Fewest .. steps, whatever the order of the bytes.
         ([DEP + b"/../src/x.h", DEP + b"/sub/../../src/x.h"], b"<include>/../src/x.h"),
-        # A tie goes to the first in byte order.
+        # Of as many .. steps, the first in byte order.
         (
-            [b"/z/../opt/dep-1.0/src/x.h", b"/a/../opt/dep-1.0/src/x.h"],
-            b"<include>/../opt/dep-1.0/src/x.h",
+            [
+                DEP + b"/../src/x.h",
+                b"/opt/z/../dep-1.0/src/x.h",
+                b"/opt/a/b/../../dep-1.0/src/x.h",
+            ],
+            b"<include>/../dep-1.0/src/x.h",
         ),
         # A name that is not absolute goes first.
         ([b"/opt/dep-1.0/src/x.h", DEP + b"/../src/x.h"], b"<include>/../src/x.h"),
     ],
 )
 def test_one_name_for_a_file_of_several_spellings(reported, expected):
-    k = key_paths(DEP, DEP + b"/sub", b"/a", b"/z")
+    k = key_paths(DEP, DEP + b"/sub", b"/opt/z", b"/opt/a/b")
     for order in (reported, reported[::-1]):
         pairs = [(p, tt.canon(p)) for p in order]
         assert k.files(pairs) == {b"/opt/dep-1.0/src/x.h": expected}
@@ -398,6 +409,11 @@ def test_one_name_for_a_file_of_several_spellings(reported, expected):
         (b"see '/r/root/a.cpp:12:3', /b/build/x.h", b"see 'a.cpp', <build>/x.h"),
         (b"/opt/./dep-1.0/include/x.h", b"<include>/x.h"),
         (b"in '/r/root' and /b/build", b"in '<root>' and <build>"),
+        (b"in '/opt/dep-1.0/include'", b"in '<include>'"),
+        # Read up to a space past the directory's name.
+        (b"'/r/root/my dir/x.h:3:4'", b"'my dir/x.h:3:4'"),
+        # Only a type's location is read when relative.
+        (b"../../rel/x.h", b"../../rel/x.h"),
         (b"/opt/my deps/c++ (1)/x.h:3", b"<include>/x.h"),
         # What is no path of a known directory stays.
         (b"/r/root2/x.h:1:2", b"/r/root2/x.h:1:2"),

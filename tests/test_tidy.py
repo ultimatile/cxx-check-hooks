@@ -964,8 +964,9 @@ def test_same_place(tmp_path):
 def dependent(project):
     """A function that gives a copy of the fixture, at name, whose sources use
     a dependency through the include directory dep, a relative one read from
-    the source tree, configured; its clang-tidy warns about unnamed structs,
-    `0` for a pointer and typedefs in every header."""
+    the source tree, configured; its clang-tidy warns about the initializers of
+    unnamed structs, `0` for a pointer and #pragma message in every header, or
+    with system_headers about typedefs, in system headers too."""
     need("cmake", "ninja", "clang-tidy-wheel")
 
     def make(dep, name="fx", system_headers=False):
@@ -996,6 +997,13 @@ def dependent(project):
     return make
 
 
+def succeeds(p, *args):
+    """What the port prints when run on p with args, which must exit 0."""
+    result = p.port_tidy(*args)
+    assert result.returncode == 0, result.stderr.decode()
+    return result.stdout
+
+
 def write_dependency(prefix):
     write_files(
         prefix,
@@ -1023,8 +1031,7 @@ def test_keys_hold_no_place(dependent, tmp_path):
     (tmp_path / "opt").mkdir()
     (tmp_path / "opt/dep").symlink_to("../cellar/dep/1.0")
     p = dependent("../opt/dep/include")
-    u = p.port_tidy("--update")
-    assert u.returncode == 0, u.stderr.decode()
+    printed = succeeds(p, "--update")
     baseline = p.root / ".clang-tidy-baseline"
     assert str(tmp_path) not in baseline.read_text()
 
@@ -1037,31 +1044,26 @@ def test_keys_hold_no_place(dependent, tmp_path):
         ("1", shared, struct.format(shared)),
         ("1", "source/a.cpp", struct.format("source/a.cpp")),
     ]
-    assert b": 5 warnings, " in u.stdout
+    assert b": 5 warnings, " in printed
     listing = (p.root / "build/clang-tidy-warnings.txt").read_text().splitlines()
     assert len(listing) == 5
     # The listing says where the file is.
     assert any(x.startswith(f"{tmp_path}/opt/dep/include/dep.hpp:4:") for x in listing)
 
-    def matches(q):
-        c = q.port_tidy("--check")
-        assert c.returncode == 0, c.stderr.decode()
-
     p.configure("-DDEP=../opt2/dep-1.1/include")
-    matches(p)
+    succeeds(p, "--check")
     a = p.root / "source/a.cpp"
     a.write_text("\n\n" + a.read_text())
-    matches(p)
+    succeeds(p, "--check")
     q = dependent("../opt/dep/include", name="elsewhere")
     shutil.copy2(baseline, q.root)
-    matches(q)
+    succeeds(q, "--check")
 
 
 def test_builtin_header_keys_hold_no_place(dependent, tmp_path):
     write_dependency(tmp_path / "dep")
     p = dependent("../dep/include", system_headers=True)
-    u = p.port_tidy("--update")
-    assert u.returncode == 0, u.stderr.decode()
+    succeeds(p, "--update")
     files = [f for _, f, _ in warnings_of(p)]
     assert any(f.startswith("<include>/__stddef_") for f in files), files
     assert not [f for f in files if f.startswith("/")]
