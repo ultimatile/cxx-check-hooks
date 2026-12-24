@@ -959,7 +959,7 @@ def test_include_dirs():
         b"c++ -isystem/d -iframework /e -F/f -c /r/y.cpp",
         # Options that are not read name no directory, and hide none after them.
         b"c++ -iframeworkwithsysroot /g -isystem-after /h -Xclang -iquote -Xclang /i",
-        b"c++ -Xclang -I -iquote/j -Xclang /k",
+        b"c++ -Xclang -I -iquote/j -Xclang /k -Xassembler -I/l",
     ]
     dirs = {b"/a", b"/with space", b"../b", b"/c", b"/d", b"/e", b"/f", b"/j", b"/s"}
     assert tidy._include_dirs(commands, ["-nostdinc++", "-isystem", "/s"]) == dirs

@@ -354,6 +354,7 @@ def warned(msg, path=FILE, line=b"7"):
         ([], b"/env/data/lib/clang/23/include/stddef.h", b"<include>/stddef.h"),
         ([b"/env"], b"/env/lib64/clang/21/include/a/b.h", b"<include>/a/b.h"),
         ([], b"/env/lib/clang/21.1.6/include/x.h", b"<include>/x.h"),
+        ([], R + b".venv/lib/clang/23/include/x.h", b"<include>/x.h"),
         (
             [],
             b"/opt/library/clang/21/include/x.h",
@@ -438,7 +439,11 @@ def test_key_path_does_not_name_the_prefix():
         ),
         (b"(unnamed at /abs/x.h:1:2)", b"(unnamed at /abs/x.h)"),
         (b"(unnamed at /abs/my dir/x.h:1:2)", b"(unnamed at /abs/my dir/x.h)"),
-        # Text that looks like the start of one is kept.
+        # Text that looks like the start of one is kept, whatever follows it.
+        (
+            b"(lambda at first) differs (/r/root/a.cpp:1:2)",
+            b"(lambda at first) differs (a.cpp)",
+        ),
         (
             b"(lambda at first) (lambda at /r/root/a.cpp:1:2)",
             b"(lambda at first) (lambda at a.cpp)",
@@ -461,6 +466,12 @@ def test_key_path_does_not_name_the_prefix():
         (b"/opt/dep-2.0/include/x.h", b"<include>/x.h"),
         # A directory whose name holds what ends a path elsewhere.
         (b"/opt/my deps/c++ (1)/x.h:3", b"<include>/x.h"),
+        (b"/opt/my deps/x.h", b"<include>/x.h"),
+        # A directory or a file at the end of a sentence.
+        (b"in /r/root.", b"in <root>."),
+        (b"in `/r/root`, /b/build?!", b"in `<root>`, <build>?!"),
+        (b"see /r/root/a.cpp.", b"see a.cpp."),
+        (b"-DX=/r/root/a.cpp|/r/root", b"-DX=a.cpp|<root>"),
         # A number is a line only where no word goes on.
         (b"/r/root/a:12ms", b"a:12ms"),
         # Read up to a space past the directory's name.
@@ -472,13 +483,17 @@ def test_key_path_does_not_name_the_prefix():
         (b"/opt/dep-1.0/src/x.h:3:4", b"/opt/dep-1.0/src/x.h:3:4"),
         (b"use /opt/dep-1.0/bin/foo", b"use /opt/dep-1.0/bin/foo"),
         (b"/r/root2/x.h:1:2", b"/r/root2/x.h:1:2"),
+        (b"/r/root.old/x.h", b"/r/root.old/x.h"),
+        (b"docs/foo@/r/root/a.h", b"docs/foo@/r/root/a.h"),
         (b"/c/r/root/x.h", b"/c/r/root/x.h"),
         (b"a / b // c /tmp/../x 1/2:3", b"a / b // c /tmp/../x 1/2:3"),
         (b"\xff\xfe '/r/root/\xff.h'", b"\xff\xfe '\xff.h'"),
     ],
 )
 def test_key_message(msg, expected):
-    k = key_paths(DEP, b"/opt/my deps/c++ (1)", b"/opt/x/../dep-2.0/include")
+    k = key_paths(
+        DEP, b"/opt/my deps/c++ (1)", b"/opt/x/../dep-2.0/include", b"/opt/my deps"
+    )
     assert k.message(msg, FILE) == expected
 
 
@@ -487,8 +502,21 @@ def test_key_message_names_the_file_the_warning_is_in():
     file = b"/opt/my dep/src/x (1).h"
     k = key_paths(b"/opt/my dep/include")
     assert k.message(file + b":3:4", file) == b"<include>/../src/x (1).h"
+    assert k.message(b"in " + file + b".", file) == b"in <include>/../src/x (1).h."
     assert k.message(file, FILE) == file
     assert k.message(file + b"pp", file) == file + b"pp"
+
+
+def test_key_message_with_another_spelling_of_that_file():
+    k = key_paths(DEP)
+    file = b"/opt/dep-1.0/src/x.h"
+    assert k.message(b"/opt/dep-1.0/a/../src/x.h:3", file) == b"<include>/../src/x.h"
+
+
+def test_key_message_reads_the_longest_name():
+    k = key_paths(b"/opt/sdk.h headers")
+    message = b"/opt/sdk.h headers/x.h:1:2"
+    assert k.message(message, b"/opt/sdk.h") == b"<include>/x.h"
 
 
 def test_key_message_in_a_tree_with_special_characters():

@@ -546,14 +546,16 @@ def parse_warnings(
 
 # The location in the name of an unnamed type or a lambda: `(lambda at P:L:C)`,
 # and `(unnamed struct at P:L:C)` in LLVM 21, `struct (unnamed at P:L:C)` in
-# LLVM 23. P is spelled as clang opened the file, so it can be relative. It is
-# read up to where another such name starts, so that text that only looks like
-# the start of one is kept.
-_AT_FILE = rb"\((?:lambda|(?:unnamed|anonymous)(?: [a-z_]+)?) at "
+# LLVM 23. P is spelled as clang opened the file, so it can be relative. Only a
+# P whose parentheses pair up is read, so that P does not run on into the text
+# after a parenthesis that closes something else.
 _DECLARED = (
-    rb"(?P<declared>" + _AT_FILE + rb")"
-    rb"(?P<file>(?:(?!" + _AT_FILE + rb").)+?)(?P<at>(?::[0-9]+){2})(?=\))"
+    rb"(?P<declared>\((?:lambda|(?:unnamed|anonymous)(?: [a-z_]+)?) at )"
+    rb"(?P<file>(?:[^()]|\([^()]*\))+?)(?P<at>(?::[0-9]+){2})(?=\))"
 )
+# The characters that end any other path in a message, and, with =, those it
+# can follow.
+_ENDS = rb"\s'\"`()<>\[\]{},;:|"
 # clang's builtin headers, which each clang-tidy brings, wherever it is.
 _BUILTIN_DIR = re.compile(rb"(.*/lib(?:32|64)?/clang/[0-9][0-9.]*/include)(?:/|$)")
 
@@ -571,8 +573,8 @@ class KeyPaths:
     <root> and <build>, and an include directory outside them <include>.
 
     The include directories are those given, as the options spell them, a
-    relative one read from build, and clang's own lib/clang/<version>/include
-    where it holds the file."""
+    relative one read from build. clang's own headers are written from its
+    lib/clang/<version>/include, wherever that lies."""
 
     def __init__(self, build: bytes, root: bytes, includes: Iterable[bytes]):
         self.build = build.rstrip(b"/") + b"/"
@@ -580,18 +582,17 @@ class KeyPaths:
         spelled = [d for d in includes if d != b""]
         # / would hold every file and name none better than its absolute path.
         self.includes = {absolute(d, build).rstrip(b"/") for d in spelled} - {b""}
-        # The directories as a message can spell them, the longest first. One
-        # can hold a character that would end a path there, such as a space,
-        # so the pattern matches them whole.
+        # The directories as a message can spell them.
         known = {d.rstrip(b"/") for d in (build, root, *self.includes, *spelled)}
-        self.known = sorted(
-            (d for d in known if d.startswith(b"/")), key=len, reverse=True
-        )
+        self.known = {d for d in known if d.startswith(b"/")}
 
     def path(self, p: bytes) -> bytes:
         """The name in keys of the file or directory p, the same for each
         spelling of it that absolute() reads as one path."""
         full = absolute(p, self.build)
+        builtin = _BUILTIN_DIR.match(full)
+        if builtin:
+            return b"<include>" + full[builtin.end(1) :]
         if full + b"/" == self.build:
             return b"<build>"
         if full + b"/" == self.root:
@@ -609,9 +610,7 @@ class KeyPaths:
             shared = len(os.path.commonprefix([parts, steps]))
             return shared == len(steps), shared, shared - len(steps)
 
-        builtin = _BUILTIN_DIR.match(full)
-        dirs = [*self.includes, *([builtin[1]] if builtin else [])]
-        _, shared, up = max(map(from_dir, dirs), default=(False, 0, 0))
+        _, shared, up = max(map(from_dir, self.includes), default=(False, 0, 0))
         if shared < 2:
             return full
         return b"/".join([b"<include>", *[b".."] * -up, *parts[shared:]])
@@ -632,6 +631,9 @@ class KeyPaths:
     def _rewrite(
         self, msg: bytes, file: bytes, written: Callable[[bytes, bytes], bytes]
     ) -> bytes:
+        if b"/" not in msg and b" at " not in msg:
+            return msg
+
         def replacement(m: re.Match[bytes]) -> bytes:
             full = absolute(m["file"] or m["path"], self.build)
             if m["declared"] is not None:
@@ -640,15 +642,29 @@ class KeyPaths:
                 return written(full, m["line"])
             return m[0]
 
-        # What can be a path in a message: what follows a type's `at`, and what
-        # starts with / after no character of a path, up to a space, a quote, a
-        # bracket or one of , ; : past the name of file or a known directory.
-        whole = b"|".join(map(re.escape, [file, *self.known]))
+        # What can be a path: P of _DECLARED, and what starts with / at the start
+        # of msg or after one of _ENDS or =, up to one of _ENDS. The name of file
+        # or a known directory can hold one of _ENDS itself, so it is matched
+        # whole, the longest first, where /, the end of the path or the end of a
+        # sentence follows.
+        names = sorted({file, *self.known}, key=len, reverse=True)
+        whole = b"|".join(map(re.escape, names))
         pattern = (
             _DECLARED
-            + rb"|(?<![\w.~+>/-])(?P<path>(?:"
+            + rb"|(?<![^"
+            + _ENDS
+            + rb"=])(?P<path>"
+            + rb"(?:"
             + whole
-            + rb"|/)[^\s'\"()<>\[\]{},;:]*)(?P<line>(?::[0-9]+){0,2}(?!\w))"
+            + rb")"
+            + rb"(?:/[^"
+            + _ENDS
+            + rb"]*|(?=[.!?]*(?:["
+            + _ENDS
+            + rb"]|$)))"
+            + rb"|/[^"
+            + _ENDS
+            + rb"]*)(?P<line>(?::[0-9]+){0,2}(?!\w))"
         )
         return re.sub(pattern, replacement, msg)
 
