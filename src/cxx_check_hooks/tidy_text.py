@@ -644,10 +644,11 @@ class KeyPaths:
         return self._rewrite(msg, file, lambda full, at: self.path(full))
 
     def identity(self, msg: bytes, file: bytes) -> bytes:
-        """A text equal for two messages that differ only in the . and .. steps
-        of the paths message() rewrites, for which message() gives one text: msg
-        with those paths made canonical and the lines and columns after them
-        kept, each between NULs, which no message holds."""
+        """msg with the paths message() rewrites, as far as _message_path reads
+        them, made canonical and the lines and columns after them kept, each
+        between NULs, which no message holds. So it is equal for two messages
+        that differ only in the . and .. steps of paths read to their end, and
+        message() gives one text for two with an equal one."""
         return self._rewrite(
             msg, file, lambda full, at: b"\0" + full + b"\0" + at + b"\0"
         )
@@ -673,7 +674,8 @@ class KeyPaths:
         return pattern.sub(replacement, msg)
 
     def _from_known(self, p: bytes) -> bool:
-        """Whether p, as spelled, is a known directory or a path from one."""
+        """Whether p, as spelled, is a known directory, clang's own of the
+        builtin headers included, or a path from one."""
         return _BUILTIN_DIR.match(p) is not None or any(
             (p + b"/").startswith(d + b"/") for d in self.known
         )
