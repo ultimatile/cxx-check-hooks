@@ -400,7 +400,7 @@ def test_every_spelling_of_a_file_has_one_name():
         assert k.path(p) == b"<include>/../src/x.h"
         located = b"(unnamed at " + p + b":3:4)"
         assert k.message(located, FILE) == b"(unnamed at <include>/../src/x.h)"
-        assert k.identity(located, FILE) == b"(unnamed at " + file + b":3:4)"
+        assert k.identity(located, FILE) == b"(unnamed at \0" + file + b":3:4\0)"
 
 
 def test_key_path_does_not_name_the_prefix():
@@ -516,9 +516,16 @@ def test_key_message_with_another_spelling_of_that_file():
 
 
 def test_key_message_reads_the_longest_name():
-    k = key_paths(b"/opt/sdk.h headers")
-    message = b"/opt/sdk.h headers/x.h:1:2"
-    assert k.message(message, b"/opt/sdk.h") == b"<include>/x.h"
+    k = key_paths(b"/opt/my", b"/opt/my inc")
+    assert k.message(b"/opt/my inc/x.h:1:2", FILE) == b"<include>/x.h"
+    k = key_paths(b"/opt/my inc 2")
+    assert k.message(b"/opt/my inc 2/x.h:1:2", b"/opt/my inc") == b"<include>/x.h"
+
+
+def test_key_message_names_a_file_ending_like_a_line():
+    k, file = key_paths(), R + b"x:123"
+    assert k.message(file, file) == b"x:123"
+    assert k.message(file + b":4:5", file) == b"x:123"
 
 
 def test_key_message_in_a_tree_with_special_characters():
@@ -551,7 +558,8 @@ def test_distinct_warnings():
         warned(b"see " + DEP + b"/../src/x.h", line=b"9"),
         warned(b"see /opt/dep-1.0/src/x.h", line=b"9"),
     ]
-    apart += keys_differ
+    # A file before a !, and a directory whose name ends in one.
+    apart += [*keys_differ, warned(b"/r/root/a!"), warned(b"/r/root/a!/")]
     warnings = [*two_routes, *bare, *apart]
     assert tt.distinct_warnings(warnings, k) == [two_routes[0], bare[0], *apart]
 

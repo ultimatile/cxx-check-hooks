@@ -634,17 +634,19 @@ class KeyPaths:
         return b"/".join([b"<include>", *[b".."] * -up, *parts[shared:]])
 
     def message(self, msg: bytes, file: bytes) -> bytes:
-        """The message msg of a warning in file, a canonical path, as its key
-        writes it: the location of an unnamed type or a lambda, and an absolute
-        path spelled from a known directory or naming file, are written by
-        path() and lose the line and column after them. Other text stays."""
+        """The message msg of a warning in file, a path from parse_warnings, as
+        its key writes it. The location of an unnamed type or a lambda, and an
+        absolute path spelled from a known directory or naming file, as far as
+        _message_path reads them, are written by path() and lose the line and
+        column after them. Other text stays."""
         return self._rewrite(msg, file, lambda full, at: self.path(full))
 
     def identity(self, msg: bytes, file: bytes) -> bytes:
-        """msg with the paths message() rewrites made canonical, and the lines
-        and columns after them kept: equal for two messages that differ only in
-        the . and .. steps of those paths."""
-        return self._rewrite(msg, file, lambda full, at: full + at)
+        """A text equal for two messages that differ only in the . and .. steps
+        of the paths message() rewrites: msg with those made canonical and set
+        off by NUL, which no message holds, and the lines and columns after them
+        kept."""
+        return self._rewrite(msg, file, lambda full, at: b"\0" + full + at + b"\0")
 
     def _rewrite(
         self, msg: bytes, file: bytes, written: Callable[[bytes, bytes], bytes]
@@ -657,9 +659,11 @@ class KeyPaths:
                 return written(full, m["line"])
             return m[0]
 
-        # A file whose name a path would end in is matched whole too.
-        whole = self._message_path.fullmatch(file)
-        pattern = self._message_path if whole else _message_path({file, *self.known})
+        # A file whose name the pattern does not read to its end is matched whole.
+        pattern = self._message_path
+        m = pattern.match(file)
+        if m is None or m["path"] != file:
+            pattern = _message_path({file, *self.known})
         return pattern.sub(replacement, msg)
 
     def _from_known(self, p: bytes) -> bool:

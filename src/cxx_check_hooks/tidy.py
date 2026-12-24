@@ -555,12 +555,13 @@ def _include_dirs(commands: Iterable[bytes], flags: Sequence[str]) -> set[bytes]
     joined = tuple(o for o in INCLUDE_DIR_OPTIONS if o != "-iframework")
     dirs = set(spelled_dirs(flags, joined=joined))
     for command in commands:
-        words = [os.fsdecode(w) for w in tt.shell_words(command)]
-        read = [
-            w
-            for before, w in zip(["", *words], words)
-            if not before.startswith("-X") and not w.startswith("-X")
-        ]
+        words = iter(tt.shell_words(command))
+        read = []
+        for w in words:
+            if w.startswith(b"-X"):
+                next(words, None)
+            else:
+                read.append(os.fsdecode(w))
         dirs.update(spelled_dirs(read, joined=joined))
     return {os.fsencode(d) for d in dirs if not d.startswith("-")}
 

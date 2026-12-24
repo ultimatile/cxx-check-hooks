@@ -960,8 +960,20 @@ def test_include_dirs():
         # Options that are not read name no directory, and hide none after them.
         b"c++ -iframeworkwithsysroot /g -isystem-after /h -Xclang -iquote -Xclang /i",
         b"c++ -Xclang -I -iquote/j -Xclang /k -Xassembler -I/l",
+        b"c++ -Xlinker -X -I/m",
     ]
-    dirs = {b"/a", b"/with space", b"../b", b"/c", b"/d", b"/e", b"/f", b"/j", b"/s"}
+    dirs = {
+        b"/a",
+        b"/with space",
+        b"../b",
+        b"/c",
+        b"/d",
+        b"/e",
+        b"/f",
+        b"/j",
+        b"/m",
+        b"/s",
+    }
     assert tidy._include_dirs(commands, ["-nostdinc++", "-isystem", "/s"]) == dirs
 
 
