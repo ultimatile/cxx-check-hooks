@@ -471,6 +471,8 @@ def test_key_path_does_not_name_the_prefix():
         (b"in /r/root.", b"in <root>."),
         (b"in `/r/root`, /b/build?!", b"in `<root>`, <build>?!"),
         (b"see /r/root/a.cpp.", b"see a.cpp."),
+        (b"see /r/root/a.cpp:3.", b"see a.cpp."),
+        (b"in /r/root/... or /r/root/.x", b"in <root>... or .x"),
         (b"-DX=/r/root/a.cpp|/r/root", b"-DX=a.cpp|<root>"),
         # A number is a line only where no word goes on.
         (b"/r/root/a:12ms", b"a:12ms"),

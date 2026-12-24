@@ -547,8 +547,8 @@ def parse_warnings(
 # The location in the name of an unnamed type or a lambda: `(lambda at P:L:C)`,
 # and `(unnamed struct at P:L:C)` in LLVM 21, `struct (unnamed at P:L:C)` in
 # LLVM 23. P is spelled as clang opened the file, so it can be relative. Only a
-# P whose parentheses pair up is read, so that P does not run on into the text
-# after a parenthesis that closes something else.
+# P whose parentheses pair up, with none inside others, is read, so that P does
+# not run on into the text after a parenthesis that closes something else.
 _DECLARED = (
     rb"(?P<declared>\((?:lambda|(?:unnamed|anonymous)(?: [a-z_]+)?) at )"
     rb"(?P<file>(?:[^()]|\([^()]*\))+?)(?P<at>(?::[0-9]+){2})(?=\))"
@@ -556,6 +556,23 @@ _DECLARED = (
 # The characters that end any other path in a message, and, with =, those it
 # can follow.
 _ENDS = rb"\s'\"`()<>\[\]{},;:|"
+
+
+def _message_path(names: Iterable[bytes]) -> re.Pattern[bytes]:
+    """What can be a path in a message: P of _DECLARED, and what starts with /
+    at the start of the message or after one of _ENDS or =, up to one of _ENDS,
+    without the . ! or ? before that. One of names, which can hold those
+    characters itself, is matched whole, the longest first."""
+    whole = b"|".join(map(re.escape, sorted(names, key=len, reverse=True)))
+    start = rb"(?<![^" + _ENDS + rb"=])"
+    end = rb"(?=[.!?]*(?:[" + _ENDS + rb"]|$))"
+    absolute_path = rb"/(?:[^" + _ENDS + rb"]*[^" + _ENDS + rb".!?])?"
+    named = b"(?:" + whole + b")(?:" + absolute_path + b"|" + end + b")"
+    path = b"(?P<path>" + named + b"|" + absolute_path + b")"
+    line = rb"(?P<line>(?::[0-9]+){0,2}(?!\w))"
+    return re.compile(_DECLARED + b"|" + start + path + line)
+
+
 # clang's builtin headers, which each clang-tidy brings, wherever it is.
 _BUILTIN_DIR = re.compile(rb"(.*/lib(?:32|64)?/clang/[0-9][0-9.]*/include)(?:/|$)")
 
@@ -585,6 +602,7 @@ class KeyPaths:
         # The directories as a message can spell them.
         known = {d.rstrip(b"/") for d in (build, root, *self.includes, *spelled)}
         self.known = {d for d in known if d.startswith(b"/")}
+        self._message_path = _message_path(self.known)
 
     def path(self, p: bytes) -> bytes:
         """The name in keys of the file or directory p, the same for each
@@ -631,9 +649,6 @@ class KeyPaths:
     def _rewrite(
         self, msg: bytes, file: bytes, written: Callable[[bytes, bytes], bytes]
     ) -> bytes:
-        if b"/" not in msg and b" at " not in msg:
-            return msg
-
         def replacement(m: re.Match[bytes]) -> bytes:
             full = absolute(m["file"] or m["path"], self.build)
             if m["declared"] is not None:
@@ -642,31 +657,10 @@ class KeyPaths:
                 return written(full, m["line"])
             return m[0]
 
-        # What can be a path: P of _DECLARED, and what starts with / at the start
-        # of msg or after one of _ENDS or =, up to one of _ENDS. The name of file
-        # or a known directory can hold one of _ENDS itself, so it is matched
-        # whole, the longest first, where /, the end of the path or the end of a
-        # sentence follows.
-        names = sorted({file, *self.known}, key=len, reverse=True)
-        whole = b"|".join(map(re.escape, names))
-        pattern = (
-            _DECLARED
-            + rb"|(?<![^"
-            + _ENDS
-            + rb"=])(?P<path>"
-            + rb"(?:"
-            + whole
-            + rb")"
-            + rb"(?:/[^"
-            + _ENDS
-            + rb"]*|(?=[.!?]*(?:["
-            + _ENDS
-            + rb"]|$)))"
-            + rb"|/[^"
-            + _ENDS
-            + rb"]*)(?P<line>(?::[0-9]+){0,2}(?!\w))"
-        )
-        return re.sub(pattern, replacement, msg)
+        # A file whose name a path would end in is matched whole too.
+        whole = self._message_path.fullmatch(file)
+        pattern = self._message_path if whole else _message_path({file, *self.known})
+        return pattern.sub(replacement, msg)
 
     def _from_known(self, p: bytes) -> bool:
         """Whether p, as spelled, is a known directory or a path from one."""
