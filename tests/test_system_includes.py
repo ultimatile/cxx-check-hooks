@@ -12,6 +12,7 @@ from pathlib import Path
 from conftest import ORACLE, stops, write_script
 
 from cxx_check_hooks import system_includes as si
+from cxx_check_hooks import tidy
 
 SEARCH = """clang -cc1 ...
 #include "..." search starts here:
@@ -118,6 +119,27 @@ def test_named_dirs_and_without_isystem():
         "-iframeworkwithsysroot",
         "/f",
     ]
+
+
+def test_spelled_dirs_keeps_spellings():
+    every = si.INCLUDE_DIR_OPTIONS
+    for option in every:
+        assert si.spelled_dirs([option, "../a/./b/"]) == ["../a/./b/"]
+        assert si.spelled_dirs([option + "/c"], joined=every) == ["/c"]
+    # By default only -I and -F are read joined, and the tidy hook leaves out one.
+    assert si.spelled_dirs(["-iframeworkwithsysroot", "/f"], joined=every) != []
+    joined = tidy._JOINED_DIR_OPTIONS
+    assert si.spelled_dirs(["-iframeworkwithsysroot", "/f"], joined=joined) == []
+    assert si.spelled_dirs(["-isystem/c", "-I/a", "-F/b"]) == ["/a", "/b"]
+    assert si.spelled_dirs(["-I", "/a", "-I/a", "-I"]) == ["/a", "/a"]
+
+
+def test_dirs_through_a_link(tmp_path):
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to("real")
+    opts = ["-I", f"{tmp_path}/link", "-Ilink"]
+    assert si.spelled_dirs(opts) == [f"{tmp_path}/link", "link"]
+    assert si.named_dirs(opts, str(tmp_path)) == {os.path.realpath(tmp_path / "real")}
 
 
 def test_flag_sequences_match_the_original(tmp_path):

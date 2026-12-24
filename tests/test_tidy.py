@@ -22,6 +22,7 @@ from conftest import (
     skip_unless_required,
     stops,
     wheel_version,
+    write_files,
     write_script,
 )
 
@@ -950,3 +951,157 @@ def test_same_place(tmp_path):
     # A missing directory is the same only as itself.
     gone = str(tmp_path / "gone" / "base.txt")
     assert tidy._same_place(gone, gone)
+
+
+@pytest.fixture
+def dependent(project):
+    """A function that gives a copy of the fixture, at name, whose sources use
+    a dependency through the include directory dep, a relative one read from
+    the source tree, configured; its clang-tidy warns about the initializers of
+    unnamed structs, `0` for a pointer and #pragma message in every header, or
+    with system_headers about typedefs, in system headers too."""
+    need("cmake", "ninja", "clang-tidy-wheel")
+
+    def make(dep, name="fx", system_headers=False):
+        p = project("tidy/basic", name)
+        for f in ("a.cpp", "b.cpp"):
+            (p.root / "source" / f).unlink()
+        checks = "modernize-use-designated-initializers,modernize-use-nullptr"
+        if system_headers:
+            checks = "modernize-use-using"
+        p.write(
+            {
+                ".clang-tidy": f"Checks: '-*,clang-diagnostic-#pragma-messages,{checks}'\n"
+                f"HeaderFilterRegex: '.*'\nSystemHeaders: {str(system_headers).lower()}\n",
+                "extra.cmake": 'set(DEP "" CACHE STRING "")\n'
+                "set_target_properties(fixture PROPERTIES CXX_STANDARD 20)\n"
+                "target_include_directories(fixture PRIVATE ${CMAKE_SOURCE_DIR}/${DEP})\n"
+                "target_compile_options(fixture PRIVATE -iquote${CMAKE_SOURCE_DIR}/${DEP}/../quoted)\n",
+                "include/fixture/shared.hpp": "#pragma once\n#pragma message(__FILE__)\n"
+                "inline int shared() {\n  struct { double v; int r; } s{1.0, 2};\n  return s.r;\n}\n",
+                "source/a.cpp": '#include <stddef.h>\n#include <dep.hpp>\n#include "quoted.hpp"\n'
+                '#include "../include/fixture/shared.hpp"\n'
+                "int f() {\n  struct { double v; int r; } s{1.0, 2};\n  return s.r + shared() + dep();\n}\n",
+                "source/b.cpp": '#include "fixture/shared.hpp"\nint g() { return shared(); }\n',
+            }
+        )
+        p.configure(f"-DDEP={dep}")
+        return p
+
+    return make
+
+
+def write_dependency(prefix):
+    write_files(
+        prefix,
+        {
+            "include/dep.hpp": '#pragma once\n#include "../src/deep.hpp"\n'
+            "inline int dep() {\n  struct { double v; int r; } s{1.0, 2};\n  return s.r;\n}\n",
+            "quoted/quoted.hpp": "#pragma once\ninline int *quoted() { return 0; }\n",
+            "src/deep.hpp": "#pragma once\n#pragma message(__FILE__)\n"
+            "inline int deep() {\n  struct { double v; int r; } s{1.0, 2};\n  return s.r;\n}\n",
+        },
+    )
+
+
+STRUCT = "use designated initializer list to initialize 'struct (unnamed at {})'"
+DEEP = "<include>/../src/deep.hpp"
+DEEP_WARNINGS = [("1", DEEP, DEEP), ("1", DEEP, STRUCT.format(DEEP))]
+
+
+def warnings_of(p):
+    """The (count, file, message) of each `warning` key of p's baseline."""
+    lines = (p.root / ".clang-tidy-baseline").read_text().splitlines()
+    fields = [x.split("\t") for x in lines]
+    return [(x[0], x[2], x[4]) for x in fields if x[1:2] == ["warning"]]
+
+
+def test_keys_hold_no_place(dependent, tmp_path):
+    """The dependency's prefix, the checkout's place and moved lines change no
+    key, and a header two sources spell two ways counts once."""
+    # Reached through a link, as Homebrew's opt/<name> is.
+    write_dependency(tmp_path / "cellar/dep/1.0")
+    write_dependency(tmp_path / "opt2/dep-1.1")
+    (tmp_path / "opt").mkdir()
+    (tmp_path / "opt/dep").symlink_to("../cellar/dep/1.0")
+    p = dependent("../opt/dep/include")
+    printed = p.port_tidy_ok("--update")
+    baseline = p.root / ".clang-tidy-baseline"
+    assert str(tmp_path) not in baseline.read_text()
+
+    shared = "include/fixture/shared.hpp"
+    assert warnings_of(p) == [
+        *DEEP_WARNINGS,
+        ("1", "<include>/dep.hpp", STRUCT.format("<include>/dep.hpp")),
+        ("1", "<include>/quoted.hpp", "use nullptr"),
+        ("1", shared, shared),
+        ("1", shared, STRUCT.format(shared)),
+        ("1", "source/a.cpp", STRUCT.format("source/a.cpp")),
+    ]
+    assert b": 7 warnings, " in printed.stdout
+    listing = (p.root / "build/clang-tidy-warnings.txt").read_text().splitlines()
+    assert len(listing) == 7
+    assert b"\ntotal: 7\n" in p.port_tidy_ok().stdout
+    # The listing says where the file is.
+    assert any(x.startswith(f"{tmp_path}/opt/dep/include/dep.hpp:4:") for x in listing)
+
+    p.configure("-DDEP=../opt2/dep-1.1/include")
+    p.port_tidy_ok("--check")
+    a = p.root / "source/a.cpp"
+    a.write_text("\n\n" + a.read_text())
+    p.port_tidy_ok("--check")
+    q = dependent("../opt/dep/include", name="elsewhere")
+    shutil.copy2(baseline, q.root)
+    q.port_tidy_ok("--check")
+
+
+def test_builtin_header_keys_hold_no_place(dependent, tmp_path):
+    write_dependency(tmp_path / "dep")
+    p = dependent("../dep/include", system_headers=True)
+    p.port_tidy_ok("--update")
+    files = [f for _, f, _ in warnings_of(p)]
+    assert any(f.startswith("<include>/__stddef_") for f in files), files
+    assert not [f for f in files if f.startswith("/")]
+
+
+def test_a_header_reached_two_ways_has_one_set_of_keys(dependent, tmp_path):
+    """A header no include directory holds, reached from one and by its
+    absolute path: the keys are the same whichever source includes it."""
+    write_dependency(tmp_path / "my dep")
+    p = dependent("../my dep/include")
+    relative = "#include <dep.hpp>\n"
+    absolute = f'#include "{tmp_path}/my dep/src/deep.hpp"\n'
+    dep = ("1", "<include>/dep.hpp", STRUCT.format("<include>/dep.hpp"))
+    for a, b, expected in (
+        (relative, absolute, [*DEEP_WARNINGS, dep]),
+        (relative, "", [*DEEP_WARNINGS, dep]),
+        ("", absolute, DEEP_WARNINGS),
+    ):
+        p.write({"source/a.cpp": a, "source/b.cpp": b})
+        p.port_tidy_ok("--update")
+        assert warnings_of(p) == expected
+
+
+def test_linked_source_with_its_own_include_directory(dependent, tmp_path):
+    """The options of a source that is a symbolic link out of `sources` are not
+    compared with the others', so its include directory is its own."""
+    write_dependency(tmp_path / "dep")
+    p = dependent("../dep/include")
+    write_files(
+        tmp_path, {"only/include/only.hpp": "inline int *only() { return 0; }\n"}
+    )
+    extra = (p.root / "extra.cmake").read_text()
+    p.write(
+        {
+            "source/a.cpp": "",
+            "source/b.cpp": "",
+            "other/linked.cpp": "#include <only.hpp>\n",
+            "extra.cmake": extra + "add_library(linked source/sub/linked.cpp)\n"
+            "target_include_directories(linked PRIVATE ../only/include)\n",
+        }
+    )
+    (p.root / "source/sub").mkdir()
+    (p.root / "source/sub/linked.cpp").symlink_to("../../other/linked.cpp")
+    p.configure()
+    p.port_tidy_ok("--update")
+    assert warnings_of(p) == [("1", "<include>/only.hpp", "use nullptr")]

@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import re
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 
 from .common import is_editor_file
 
@@ -479,10 +479,16 @@ def canon(p: bytes) -> bytes:
     return b"/".join(stack)
 
 
+def absolute(p: bytes, cwd: bytes) -> bytes:
+    """The path p, a relative one read from cwd, without the steps canon
+    drops."""
+    return canon(p if p.startswith(b"/") else cwd + b"/" + p)
+
+
 def _emit(line: bytes, cwd: bytes) -> tuple[tuple[bytes, bytes], tuple[bytes, ...]]:
     m = _WARNING.search(line)
     orig = line[: m.start()]
-    path = canon(orig if orig.startswith(b"/") else cwd + b"/" + orig)
+    path = absolute(orig, cwd)
     pos = line[m.start() + 1 : m.end()][: -len(b": warning: ")]
     lc = pos.split(b":")
     rest = line[m.end() :]
@@ -495,7 +501,7 @@ def _emit(line: bytes, cwd: bytes) -> tuple[tuple[bytes, bytes], tuple[bytes, ..
 def parse_warnings(
     raw: bytes, cwd: bytes
 ) -> tuple[list[tuple[bytes, ...]], set[tuple[bytes, bytes]]]:
-    """The distinct warnings in run-clang-tidy's output, each as (path, line,
+    """The warnings in run-clang-tidy's output, each once as (path, line,
     column, checks, message), sorted, and the (reported, canonical) path
     pairs. A relative path is read from cwd.
 
@@ -536,6 +542,128 @@ def parse_warnings(
             best = line if _CHECKS.search(line) else b""
     finish()
     return sorted(warnings, key=lambda w: b"\t".join(w)), paths
+
+
+# The location in the name of an unnamed type or a lambda: `(lambda at P:L:C)`,
+# and `(unnamed struct at P:L:C)` in LLVM 21, `struct (unnamed at P:L:C)` in
+# LLVM 23. P is spelled as clang opened the file, so it can be relative.
+_DECLARED = (
+    rb"(?P<declared>\((?:lambda|(?:unnamed|anonymous)(?: [a-z_]+)?) at )"
+    rb"(?P<file>.+?)(?P<at>(?::[0-9]+){2})(?=\))"
+)
+# clang's builtin headers, which each clang-tidy brings, wherever it is.
+_BUILTIN_DIR = re.compile(rb"(.*/lib[^/]*/clang/[^/]+/include)(?:/|$)")
+
+
+class KeyPaths:
+    """Writes the paths of `warning` keys from the tree, the build directory or
+    an include directory in place of from /, where one is near enough.
+
+    A file under the build directory or the tree is written as norm writes
+    it. Any other is written <include>/<path>, by its path from one include
+    directory: the deepest that holds it, else, of those that share the
+    deepest parent directory with it, the one the fewest .. steps away, as in
+    <include>/../src/x.h. A file that shares only / with each of them keeps
+    its absolute path. The three kinds of directory themselves are written
+    <build>, <root> and <include>.
+
+    The include directories are those given, as the options spell them, a
+    relative one read from build, and clang's own lib/clang/<version>/include
+    where it holds the file."""
+
+    def __init__(self, build: bytes, root: bytes, includes: Iterable[bytes]):
+        self.build = build.rstrip(b"/") + b"/"
+        self.root = root.rstrip(b"/") + b"/"
+        spelled = [d for d in includes if d != b""]
+        self.includes = {absolute(d, build).rstrip(b"/") for d in spelled}
+        # The directories as a message can spell them, the longest first. One
+        # can hold a character that would end a path there, such as a space,
+        # so the pattern matches them whole.
+        known = {d.rstrip(b"/") for d in (build, root, *self.includes, *spelled)}
+        self.known = sorted(
+            (d for d in known if d.startswith(b"/")), key=len, reverse=True
+        )
+
+    def path(self, p: bytes) -> bytes:
+        """The name in keys of the file or directory p, the same for each
+        spelling of it that absolute() reads as one path."""
+        full = absolute(p, self.build)
+        if full + b"/" == self.build:
+            return b"<build>"
+        if full + b"/" == self.root:
+            return b"<root>"
+        named = norm(full, self.build, self.root)
+        if named != full:
+            return named
+        parts = full.rstrip(b"/").split(b"/")
+
+        def from_dir(d: bytes) -> tuple[bool, int, int]:
+            """Whether d holds the file, how many leading parts the two paths
+            share, the empty one before the first / included, and minus the ..
+            steps from d."""
+            steps = d.split(b"/")
+            shared = len(os.path.commonprefix([parts, steps]))
+            return shared == len(steps), shared, shared - len(steps)
+
+        builtin = _BUILTIN_DIR.match(full)
+        dirs = [*self.includes, *([builtin[1]] if builtin else [])]
+        holds, shared, up = max(map(from_dir, dirs), default=(False, 0, 0))
+        if not holds and shared < 2:
+            return full
+        return b"/".join([b"<include>", *[b".."] * -up, *parts[shared:]])
+
+    def message(self, msg: bytes, file: bytes) -> bytes:
+        """The message msg of a warning in file, a canonical path, as its key
+        writes it: the location of an unnamed type or a lambda, and an absolute
+        path spelled from a known directory or naming file, are written by
+        path() and lose the line and column after them. Other text stays."""
+        return self._rewrite(msg, file, lambda full, at: self.path(full))
+
+    def identity(self, msg: bytes, file: bytes) -> bytes:
+        """msg with the paths message() rewrites made canonical, and the lines
+        and columns after them kept: equal for two messages that differ only in
+        the . and .. steps of those paths."""
+        return self._rewrite(msg, file, lambda full, at: full + at)
+
+    def _rewrite(
+        self, msg: bytes, file: bytes, written: Callable[[bytes, bytes], bytes]
+    ) -> bytes:
+        def replacement(m: re.Match[bytes]) -> bytes:
+            full = absolute(m["file"] or m["path"], self.build)
+            if m["declared"] is not None:
+                return m["declared"] + written(full, m["at"])
+            if full == file or self._from_known(m["path"]):
+                return written(full, m["line"])
+            return m[0]
+
+        # What can be a path in a message: what follows a type's `at`, and what
+        # starts with / after no character of a path, up to a space, a quote, a
+        # bracket or one of , ; : past the name of file or a known directory.
+        whole = b"|".join(map(re.escape, [file, *self.known]))
+        pattern = (
+            _DECLARED
+            + rb"|(?<![\w.~+>/-])(?P<path>(?:"
+            + whole
+            + rb"|/)[^\s'\"()<>\[\]{},;:]*)(?P<line>(?::[0-9]+){0,2}(?!\w))"
+        )
+        return re.sub(pattern, replacement, msg)
+
+    def _from_known(self, p: bytes) -> bool:
+        """Whether p, as spelled, is a known directory or a path from one."""
+        return _BUILTIN_DIR.match(p) is not None or any(
+            (p + b"/").startswith(d + b"/") for d in self.known
+        )
+
+
+def distinct_warnings(
+    warnings: Iterable[tuple[bytes, ...]], paths: KeyPaths
+) -> list[tuple[bytes, ...]]:
+    """The warnings, in their order, without those that differ from an earlier
+    one only in the message, and there only as paths.identity() leaves out."""
+    first: dict[tuple[bytes, ...], tuple[bytes, ...]] = {}
+    for w in warnings:
+        first.setdefault((*w[:4], paths.identity(w[4], w[0])), w)
+    return list(first.values())
 
 
 def analyzed_count(raw: bytes) -> bytes | None:
@@ -611,18 +739,18 @@ def parse_suppressed(
 
 
 def warning_key(
-    warning: tuple[bytes, ...], line_text: bytes | None, build: bytes, root: bytes
+    warning: tuple[bytes, ...], line_text: bytes | None, paths: KeyPaths
 ) -> bytes:
     """The baseline key of one warning: file, checks, message and the text
     of the flagged line."""
     path, _, _, checks, msg = warning
     return (
         b"warning\t"
-        + norm(path, build, root)
+        + paths.path(path)
         + b"\t"
         + checks
         + b"\t"
-        + msg
+        + paths.message(msg, path)
         + b"\t"
         + or_dash(trim(line_text if line_text is not None else b""))
     )
