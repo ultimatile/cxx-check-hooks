@@ -957,10 +957,11 @@ def test_include_dirs():
     commands = [
         b'c++ -I/a "-I/with space" -isystem ../b -iquote/c -c /r/x.cpp',
         b"c++ -isystem/d -iframework /e -F/f -c /r/y.cpp",
-        # Options that are not read name no directory.
+        # Options that are not read name no directory, and hide none after them.
         b"c++ -iframeworkwithsysroot /g -isystem-after /h -Xclang -iquote -Xclang /i",
+        b"c++ -Xclang -I -iquote/j -Xclang /k",
     ]
-    dirs = {b"/a", b"/with space", b"../b", b"/c", b"/d", b"/e", b"/f", b"/s"}
+    dirs = {b"/a", b"/with space", b"../b", b"/c", b"/d", b"/e", b"/f", b"/j", b"/s"}
     assert tidy._include_dirs(commands, ["-nostdinc++", "-isystem", "/s"]) == dirs
 
 
@@ -1081,9 +1082,9 @@ def test_builtin_header_keys_hold_no_place(dependent, tmp_path):
     write_dependency(tmp_path / "dep")
     p = dependent("../dep/include", system_headers=True)
     p.port_tidy_ok("--update")
-    files = [f for _, f, _ in warnings_of(p)]
-    assert any(f.startswith("<include>/__stddef_") for f in files), files
-    assert not [f for f in files if f.startswith("/")]
+    keys = warnings_of(p)
+    assert any(f.startswith("<include>/__stddef_") for _, f, _ in keys), keys
+    assert not [k for k in keys if k[1].startswith("/") or "/lib/clang/" in k[2]]
 
 
 def test_a_header_reached_two_ways_has_one_set_of_keys(dependent, tmp_path):

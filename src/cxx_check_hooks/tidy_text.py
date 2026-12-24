@@ -546,13 +546,16 @@ def parse_warnings(
 
 # The location in the name of an unnamed type or a lambda: `(lambda at P:L:C)`,
 # and `(unnamed struct at P:L:C)` in LLVM 21, `struct (unnamed at P:L:C)` in
-# LLVM 23. P is spelled as clang opened the file, so it can be relative.
+# LLVM 23. P is spelled as clang opened the file, so it can be relative. It is
+# read up to where another such name starts, so that text that only looks like
+# the start of one is kept.
+_AT_FILE = rb"\((?:lambda|(?:unnamed|anonymous)(?: [a-z_]+)?) at "
 _DECLARED = (
-    rb"(?P<declared>\((?:lambda|(?:unnamed|anonymous)(?: [a-z_]+)?) at )"
-    rb"(?P<file>.+?)(?P<at>(?::[0-9]+){2})(?=\))"
+    rb"(?P<declared>" + _AT_FILE + rb")"
+    rb"(?P<file>(?:(?!" + _AT_FILE + rb").)+?)(?P<at>(?::[0-9]+){2})(?=\))"
 )
 # clang's builtin headers, which each clang-tidy brings, wherever it is.
-_BUILTIN_DIR = re.compile(rb"(.*/lib[^/]*/clang/[^/]+/include)(?:/|$)")
+_BUILTIN_DIR = re.compile(rb"(.*/lib(?:32|64)?/clang/[0-9][0-9.]*/include)(?:/|$)")
 
 
 class KeyPaths:
@@ -575,7 +578,8 @@ class KeyPaths:
         self.build = build.rstrip(b"/") + b"/"
         self.root = root.rstrip(b"/") + b"/"
         spelled = [d for d in includes if d != b""]
-        self.includes = {absolute(d, build).rstrip(b"/") for d in spelled}
+        # / would hold every file and name none better than its absolute path.
+        self.includes = {absolute(d, build).rstrip(b"/") for d in spelled} - {b""}
         # The directories as a message can spell them, the longest first. One
         # can hold a character that would end a path there, such as a space,
         # so the pattern matches them whole.

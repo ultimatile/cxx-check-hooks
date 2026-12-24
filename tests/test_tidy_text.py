@@ -349,9 +349,17 @@ def warned(msg, path=FILE, line=b"7"):
         ([DEP], b"/abs/x.h", b"/abs/x.h"),
         ([], b"/abs/x.h", b"/abs/x.h"),
         ([b"/"], b"/abs/x.h", b"/abs/x.h"),
+        ([DEP, b"/"], b"/opt/dep-1.0/src/x.h", b"<include>/../src/x.h"),
         # clang's own headers, wherever clang-tidy is installed.
         ([], b"/env/data/lib/clang/23/include/stddef.h", b"<include>/stddef.h"),
         ([b"/env"], b"/env/lib64/clang/21/include/a/b.h", b"<include>/a/b.h"),
+        ([], b"/env/lib/clang/21.1.6/include/x.h", b"<include>/x.h"),
+        (
+            [],
+            b"/opt/library/clang/21/include/x.h",
+            b"/opt/library/clang/21/include/x.h",
+        ),
+        ([], b"/opt/lib/clang/foo/include/x.h", b"/opt/lib/clang/foo/include/x.h"),
         # A directory itself.
         ([DEP], R[:-1], b"<root>"),
         ([DEP], B[:-1], b"<build>"),
@@ -429,6 +437,12 @@ def test_key_path_does_not_name_the_prefix():
             b"(unnamed at <include>/../src/x.h)",
         ),
         (b"(unnamed at /abs/x.h:1:2)", b"(unnamed at /abs/x.h)"),
+        (b"(unnamed at /abs/my dir/x.h:1:2)", b"(unnamed at /abs/my dir/x.h)"),
+        # Text that looks like the start of one is kept.
+        (
+            b"(lambda at first) (lambda at /r/root/a.cpp:1:2)",
+            b"(lambda at first) (lambda at a.cpp)",
+        ),
         (
             b"(unnamed at /env/lib/clang/23/include/x.h:1:2)",
             b"(unnamed at <include>/x.h)",
