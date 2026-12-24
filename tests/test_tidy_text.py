@@ -361,6 +361,7 @@ def warned(msg, path=FILE, line=b"7"):
             b"/opt/library/clang/21/include/x.h",
         ),
         ([], b"/opt/lib/clang/foo/include/x.h", b"/opt/lib/clang/foo/include/x.h"),
+        ([], R + b"lib/clang/1../include/x.h", b"lib/clang/1../include/x.h"),
         # A directory itself.
         ([DEP], R[:-1], b"<root>"),
         ([DEP], B[:-1], b"<build>"),
@@ -476,6 +477,7 @@ def test_key_path_does_not_name_the_prefix():
         (b"-DX=/r/root/a.cpp|/r/root", b"-DX=a.cpp|<root>"),
         # A number is a line only where no word goes on.
         (b"/r/root/a:12ms", b"a:12ms"),
+        (b"/r/root/a:12\xc2\xb5s", b"a:12\xc2\xb5s"),
         # Read up to a space past the directory's name.
         (b"'/r/root/my dir/x.h:3:4'", b"'my dir/x.h:3:4'"),
         # What the hook does not read: a relative path, one after a letter, and

@@ -1099,7 +1099,9 @@ def test_builtin_header_keys_hold_no_place(dependent, tmp_path):
     p.port_tidy_ok("--update")
     files = [f for _, f, _ in warnings_of(p)]
     assert any(f.startswith("<include>/__stddef_") for f in files), files
-    assert not [f for f in files if f.startswith("/")]
+    # Neither from / nor by .. steps from an include directory.
+    baseline = (p.root / ".clang-tidy-baseline").read_text()
+    assert "/lib/clang/" not in baseline
 
 
 def test_a_header_reached_two_ways_has_one_set_of_keys(dependent, tmp_path):

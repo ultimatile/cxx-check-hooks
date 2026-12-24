@@ -569,12 +569,14 @@ def _message_path(names: Iterable[bytes]) -> re.Pattern[bytes]:
     absolute_path = rb"/(?:[^" + _ENDS + rb"]*[^" + _ENDS + rb".!?])?"
     named = b"(?:" + whole + b")(?:" + absolute_path + b"|" + end + b")"
     path = b"(?P<path>" + named + b"|" + absolute_path + b")"
-    line = rb"(?P<line>(?::[0-9]+){0,2}(?!\w))"
+    line = rb"(?P<line>(?::[0-9]+){0,2}(?![\w\x80-\xff]))"
     return re.compile(_DECLARED + b"|" + start + path + line)
 
 
 # clang's builtin headers, which each clang-tidy brings, wherever it is.
-_BUILTIN_DIR = re.compile(rb"(.*/lib(?:32|64)?/clang/[0-9][0-9.]*/include)(?:/|$)")
+_BUILTIN_DIR = re.compile(
+    rb"(.*/lib(?:32|64)?/clang/[0-9]+(?:\.[0-9]+)*/include)(?:/|$)"
+)
 
 
 class KeyPaths:
