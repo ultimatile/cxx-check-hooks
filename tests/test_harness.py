@@ -42,7 +42,7 @@ def test_missing_tool_fails_when_required(monkeypatch):
 def test_run_that_must_succeed(project):
     p = project("tidy/basic")
     assert b"Usage: cxx-check-tidy-baseline" in p.port_tidy_ok("--help").stdout
-    # pytest prints the result under any message, and so the stderr too; only
-    # a message that is the stderr starts with it.
+    # Without the helper's message, pytest prints the result, which holds a
+    # stderr as short as this one too, but does not start with it.
     with pytest.raises(AssertionError, match="^error: unknown option: --bogus"):
         p.port_tidy_ok("--bogus")

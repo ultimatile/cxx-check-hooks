@@ -238,7 +238,7 @@ class Project:
         """port_tidy, for a run that must exit 0: one that does not fails the
         test with the hook's stderr."""
         r = self.port_tidy(*args, **kw)
-        assert r.returncode == 0, r.stderr.decode()
+        assert r.returncode == 0, r.stderr.decode(errors="replace")
         return r
 
     def port_iwyu(self, *args, env: dict | None = None, cwd: Path | None = None):
