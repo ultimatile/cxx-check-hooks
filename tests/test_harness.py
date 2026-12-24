@@ -1,5 +1,5 @@
-"""The test harness's own guards: the staged oracle copy, and skips that CI
-turns into failures."""
+"""The test harness's own guards: the staged oracle copy, skips that CI turns
+into failures, and hook runs that must succeed."""
 
 from __future__ import annotations
 
@@ -37,3 +37,16 @@ def test_missing_tool_fails_when_required(monkeypatch):
     monkeypatch.setenv("CXX_CHECK_HOOKS_REQUIRE_TOOLS", "1")
     with pytest.raises(pytest.fail.Exception, match="no-such-tool-xyz is not on PATH"):
         need("no-such-tool-xyz")
+
+
+def test_run_that_must_succeed(project):
+    p = project("tidy/basic")
+    assert b"Usage: cxx-check-tidy-baseline" in p.port_tidy_ok("--help").stdout
+    # Without the helper's message, pytest prints the result, which holds a
+    # stderr as short as this one too, but does not start with it.
+    with pytest.raises(AssertionError, match="^error: unknown option: --bogus"):
+        p.port_tidy_ok("--bogus")
+    # In this encoding the hook writes the letter as one byte, not as UTF-8.
+    env = dict(p.env, PYTHONIOENCODING="latin-1")
+    with pytest.raises(AssertionError, match="^error: source tree /no/\ufffd not"):
+        p.port_tidy_ok("--root", "/no/\xe9", env=env)
