@@ -799,8 +799,7 @@ def test_no_git_by_hand(project, in_git):
     env = dict(p.env, PATH=path_without(p, "git"))
     assert_same_update(p, env=env)
     for mode in ([], ["--check", "--baseline", p.tmp / "oracle.txt"]):
-        q = p.port_tidy(*mode, "build", env=env)
-        assert q.returncode == 0, q.stderr.decode()
+        p.port_tidy_ok(*mode, "build", env=env)
     q = p.port_tidy("build", env=dict(env, PRE_COMMIT="1"))
     o = p.oracle_tidy("--root", p.root, "build", env=dict(env, PRE_COMMIT="1"))
     assert diagnostics(q.stderr) == diagnostics(o.stderr)
@@ -996,10 +995,9 @@ def test_port_alone_template_directory_outside_read(project):
         )
     )
     p.configure()
-    q = p.port_tidy(
+    p.port_tidy_ok(
         "--update", "--baseline", p.tmp / "port.txt", "--root", p.root, "build"
     )
-    assert q.returncode == 0, q.stderr.decode()
     out = (p.tmp / "port.txt").read_bytes()
     assert b"<build>/tmpl/t.hpp" in out and b"\ttmpl/t.hpp.in\t" in out
 
