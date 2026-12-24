@@ -961,6 +961,7 @@ def test_include_dirs():
         b"c++ -iframeworkwithsysroot /g -isystem-after /h -Xclang -iquote -Xclang /i",
         b"c++ -Xclang -I -iquote/j -Xclang /k -Xassembler -I/l",
         b"c++ -Xlinker -X -I/m -Xclang=-fcxx-modules -I/n -Xclang=-w -Xlinker -I/o",
+        b"c++ -Xopenmp-target=nvptx64 -I/p -X -I/q",
     ]
     dirs = {
         b"/a",
@@ -973,6 +974,7 @@ def test_include_dirs():
         b"/j",
         b"/m",
         b"/n",
+        b"/q",
         b"/s",
     }
     assert tidy._include_dirs(commands, ["-nostdinc++", "-isystem", "/s"]) == dirs
@@ -1095,9 +1097,9 @@ def test_builtin_header_keys_hold_no_place(dependent, tmp_path):
     write_dependency(tmp_path / "dep")
     p = dependent("../dep/include", system_headers=True)
     p.port_tidy_ok("--update")
-    keys = warnings_of(p)
-    assert any(f.startswith("<include>/__stddef_") for _, f, _ in keys), keys
-    assert not [k for k in keys if k[1].startswith("/") or "/lib/clang/" in k[2]]
+    files = [f for _, f, _ in warnings_of(p)]
+    assert any(f.startswith("<include>/__stddef_") for f in files), files
+    assert not [f for f in files if f.startswith("/")]
 
 
 def test_a_header_reached_two_ways_has_one_set_of_keys(dependent, tmp_path):

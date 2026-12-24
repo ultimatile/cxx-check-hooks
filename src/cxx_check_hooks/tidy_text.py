@@ -555,7 +555,7 @@ _DECLARED = (
 )
 # The characters that end any other path in a message, and, with =, those it
 # can follow.
-_ENDS = rb"\s'\"`()<>\[\]{},;:|"
+_ENDS = rb" '\"`()<>\[\]{},;:|"
 
 
 def _message_path(names: Iterable[bytes]) -> re.Pattern[bytes]:

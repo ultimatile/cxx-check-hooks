@@ -487,6 +487,7 @@ def test_key_path_does_not_name_the_prefix():
         (b"/r/root2/x.h:1:2", b"/r/root2/x.h:1:2"),
         (b"/r/root.old/x.h", b"/r/root.old/x.h"),
         (b"docs/foo@/r/root/a.h", b"docs/foo@/r/root/a.h"),
+        (b"a\r/r/root/a.h:3", b"a\r/r/root/a.h:3"),
         (b"/c/r/root/x.h", b"/c/r/root/x.h"),
         (b"a / b // c /tmp/../x 1/2:3", b"a / b // c /tmp/../x 1/2:3"),
         (b"\xff\xfe '/r/root/\xff.h'", b"\xff\xfe '\xff.h'"),

@@ -545,20 +545,26 @@ def _unvouched(root: str, scanned: list[str], generated: list[str]) -> list[str]
     )
 
 
+# The options that pass the word after them on, as -Xclang does. -Xclang=<arg>
+# holds what it passes on.
+_PASSES_ON = re.compile(rb"-X([^=]+$|openmp-target=)")
+
+
 def _include_dirs(commands: Iterable[bytes], flags: Sequence[str]) -> set[bytes]:
     """The directories that the compile commands and flags name for the include
     search, as they spell them. A directory in an option's joined form, as in
     -iquote/path, is read too, but for -iframework, as -iframeworkwithsysroot is
-    another option. The word after an -X option without a =, as -Xclang, is not
-    read, since that option passes it on, and what starts with -, as the end of
-    -isystem-after does, is taken for no directory."""
+    another option. The word after one of _PASSES_ON is not read, and what
+    starts with -, as the end of -isystem-after does, is taken for no directory.
+    The argument of any other option is read like an option, so in -MT -I/path,
+    /path is taken for a directory."""
     joined = tuple(o for o in INCLUDE_DIR_OPTIONS if o != "-iframework")
     dirs = set(spelled_dirs(flags, joined=joined))
     for command in commands:
         words = iter(tt.shell_words(command))
         read = []
         for w in words:
-            if w.startswith(b"-X") and b"=" not in w:
+            if _PASSES_ON.match(w):
                 next(words, None)
             else:
                 read.append(os.fsdecode(w))
