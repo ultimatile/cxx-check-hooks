@@ -46,3 +46,7 @@ def test_run_that_must_succeed(project):
     # stderr as short as this one too, but does not start with it.
     with pytest.raises(AssertionError, match="^error: unknown option: --bogus"):
         p.port_tidy_ok("--bogus")
+    # In this encoding the hook writes the letter as one byte, not as UTF-8.
+    env = dict(p.env, PYTHONIOENCODING="latin-1")
+    with pytest.raises(AssertionError, match="^error: source tree /no/\ufffd not"):
+        p.port_tidy_ok("--root", "/no/\xe9", env=env)
