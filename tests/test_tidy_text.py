@@ -516,6 +516,12 @@ def test_distinct_warnings():
         warned(b"(lambda at /opt/other/include/x.h:3:4)"),
         warned(b"(lambda at " + DEP + b"/x.h:3:4)", path=R + b"include/u.h"),
     ]
+    # One file, whose path only one of the messages spells from a known directory.
+    keys_differ = [
+        warned(b"see " + DEP + b"/../src/x.h", line=b"9"),
+        warned(b"see /opt/dep-1.0/src/x.h", line=b"9"),
+    ]
+    apart += keys_differ
     warnings = [*two_routes, *bare, *apart]
     assert tt.distinct_warnings(warnings, k) == [two_routes[0], bare[0], *apart]
 

@@ -663,10 +663,13 @@ def distinct_warnings(
     warnings: Iterable[tuple[bytes, ...]], paths: KeyPaths
 ) -> list[tuple[bytes, ...]]:
     """The warnings, in their order, without those that differ from an earlier
-    one only in the message, and there only as paths.identity() leaves out."""
+    one only in the message, and there only as paths.identity() leaves out. Two
+    whose keys differ both stay, so that no key depends on which came first."""
     first: dict[tuple[bytes, ...], tuple[bytes, ...]] = {}
     for w in warnings:
-        first.setdefault((*w[:4], paths.identity(w[4], w[0])), w)
+        file, msg = w[0], w[4]
+        same = (*w[:4], paths.identity(msg, file), paths.message(msg, file))
+        first.setdefault(same, w)
     return list(first.values())
 
 
