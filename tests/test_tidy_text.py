@@ -570,6 +570,61 @@ def test_distinct_warnings():
     assert tt.distinct_warnings(warnings, k) == [two_routes[0], bare[0], *apart]
 
 
+# Where the tree, the build directory and a dependency lie.
+LAYOUTS = [
+    {"@R": b"/w/proj", "@B": b"/w/proj/build", "@D": b"/opt/dep-1.0"},
+    {"@R": b"/home/u/my src (2)", "@B": b"/tmp/b x", "@D": b"/srv/a, b/dep 2"},
+    {"@R": b"/p.q+r", "@B": b"/p.q+r/out", "@D": b"/usr/local/Cellar/dep/1.1"},
+]
+SPELLED = ["@R", "@R/s/a.cpp", "@R/s/../include/x.h", "@B", "@B/gen/y.h"]
+SPELLED += ["@D/include", "@D/include/d.h", "@D/include/../src/e.h"]
+
+
+def placed(text, layout):
+    data = text.encode()
+    for name, directory in layout.items():
+        data = data.replace(name.encode(), directory)
+    return data
+
+
+def test_keys_do_not_depend_on_where_things_lie():
+    """Every spelling of a path, between everything a path can follow and end
+    at, and in a type's location, gives one key in each layout."""
+    around = ["f<(lambda at %s:1:2)>", "'struct (unnamed at %s:4:5)'"]
+    befores = ["", *" '`([<{=:;,|"]
+    afters = ["", *" '`)]>},:;|.!?", ":3", ":3:4", ":3.", "...", " and"]
+    around += [f"{b}%s{a}" for b in befores for a in afters]
+    names = {
+        "@R/s/a.cpp": b"s/a.cpp",
+        "@D/src/e.h": b"<include>/../src/e.h",
+    }
+    for text in (a % s for a in around for s in SPELLED):
+        for file, name in names.items():
+            keys = set()
+            for layout in LAYOUTS:
+                k = tt.KeyPaths(
+                    layout["@B"],
+                    layout["@R"],
+                    [placed(d, layout) for d in ("@D/include", "@R/include", "@B/gen")],
+                )
+                w = warned(placed(text, layout), path=placed(file, layout))
+                keys.add(tt.warning_key(w, b"code", k))
+            assert len(keys) == 1, (text, keys)
+            assert keys.pop().startswith(b"warning\t" + name + b"\t")
+
+
+def test_warnings_taken_as_one_have_one_key():
+    k = key_paths(b"/o/i", b"/o/i:1", b"/o/i j", build=b"/r/b", root=b"/r")
+    parts = [b"/r", b"/o/i", b"/o/i:1", b"/o/i j", b"/x", b"/..", b"/.", b"/", b":1"]
+    parts += [b" ", b"!", b"(", b")", b"(lambda at ", b"/lib/clang/1/include"]
+    for file in (b"/r/x", b"/r/x:1", b"/o/a b"):
+        key_of = {}
+        for some in itertools.product([*parts, file], repeat=3):
+            w = warned(b"".join(some), path=file)
+            key = tt.warning_key(w, b"code", k)
+            assert key_of.setdefault(k.identity(w[4], file), key) == key, w[4]
+
+
 def test_moving_lines_changes_no_key():
     k = key_paths()
 
