@@ -549,8 +549,8 @@ def _include_dirs(commands: Iterable[bytes], flags: Sequence[str]) -> set[bytes]
     """The directories that the compile commands and flags name for the include
     search, as they spell them. A directory in an option's joined form, as in
     -iquote/path, is read too, but for -iframework, as -iframeworkwithsysroot is
-    another option. The word after an -X option, as -Xclang, is not read, since
-    that option passes it on, and what starts with -, as the end of
+    another option. The word after an -X option without a =, as -Xclang, is not
+    read, since that option passes it on, and what starts with -, as the end of
     -isystem-after does, is taken for no directory."""
     joined = tuple(o for o in INCLUDE_DIR_OPTIONS if o != "-iframework")
     dirs = set(spelled_dirs(flags, joined=joined))
@@ -558,7 +558,7 @@ def _include_dirs(commands: Iterable[bytes], flags: Sequence[str]) -> set[bytes]
         words = iter(tt.shell_words(command))
         read = []
         for w in words:
-            if w.startswith(b"-X"):
+            if w.startswith(b"-X") and b"=" not in w:
                 next(words, None)
             else:
                 read.append(os.fsdecode(w))

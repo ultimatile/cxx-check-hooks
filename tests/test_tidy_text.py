@@ -400,7 +400,7 @@ def test_every_spelling_of_a_file_has_one_name():
         assert k.path(p) == b"<include>/../src/x.h"
         located = b"(unnamed at " + p + b":3:4)"
         assert k.message(located, FILE) == b"(unnamed at <include>/../src/x.h)"
-        assert k.identity(located, FILE) == b"(unnamed at \0" + file + b":3:4\0)"
+        assert k.identity(located, FILE) == b"(unnamed at \0" + file + b"\0:3:4\0)"
 
 
 def test_key_path_does_not_name_the_prefix():
@@ -560,6 +560,9 @@ def test_distinct_warnings():
     ]
     # A file before a !, and a directory whose name ends in one.
     apart += [*keys_differ, warned(b"/r/root/a!"), warned(b"/r/root/a!/")]
+    # A file whose name ends like a line number, and that line of another.
+    numbered = R + b"x:12"
+    apart += [warned(numbered, numbered), warned(R + b"./x:12", numbered)]
     warnings = [*two_routes, *bare, *apart]
     assert tt.distinct_warnings(warnings, k) == [two_routes[0], bare[0], *apart]
 

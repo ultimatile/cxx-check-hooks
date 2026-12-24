@@ -643,10 +643,12 @@ class KeyPaths:
 
     def identity(self, msg: bytes, file: bytes) -> bytes:
         """A text equal for two messages that differ only in the . and .. steps
-        of the paths message() rewrites: msg with those made canonical and set
-        off by NUL, which no message holds, and the lines and columns after them
-        kept."""
-        return self._rewrite(msg, file, lambda full, at: b"\0" + full + at + b"\0")
+        of the paths message() rewrites, for which message() gives one text: msg
+        with those paths made canonical and the lines and columns after them
+        kept, each between NULs, which no message holds."""
+        return self._rewrite(
+            msg, file, lambda full, at: b"\0" + full + b"\0" + at + b"\0"
+        )
 
     def _rewrite(
         self, msg: bytes, file: bytes, written: Callable[[bytes, bytes], bytes]
@@ -659,11 +661,13 @@ class KeyPaths:
                 return written(full, m["line"])
             return m[0]
 
-        # A file whose name the pattern does not read to its end is matched whole.
         pattern = self._message_path
-        m = pattern.match(file)
-        if m is None or m["path"] != file:
-            pattern = _message_path({file, *self.known})
+        if file in msg:
+            # Where the pattern does not read its name to the end, that is
+            # matched whole too.
+            m = pattern.match(file)
+            if m is None or m["path"] != file:
+                pattern = _message_path({file, *self.known})
         return pattern.sub(replacement, msg)
 
     def _from_known(self, p: bytes) -> bool:
@@ -677,13 +681,10 @@ def distinct_warnings(
     warnings: Iterable[tuple[bytes, ...]], paths: KeyPaths
 ) -> list[tuple[bytes, ...]]:
     """The warnings, in their order, without those that differ from an earlier
-    one only in the message, and there only as paths.identity() leaves out. Two
-    whose keys differ both stay, so that no key depends on which came first."""
+    one only in the message, and there only as paths.identity() leaves out."""
     first: dict[tuple[bytes, ...], tuple[bytes, ...]] = {}
     for w in warnings:
-        file, msg = w[0], w[4]
-        same = (*w[:4], paths.identity(msg, file), paths.message(msg, file))
-        first.setdefault(same, w)
+        first.setdefault((*w[:4], paths.identity(w[4], w[0])), w)
     return list(first.values())
 
 
