@@ -564,8 +564,8 @@ class KeyPaths:
     directory: the deepest that holds it, else, of those that share the
     deepest parent directory with it, the one the fewest .. steps away, as in
     <include>/../src/x.h. A file that shares only / with each of them keeps
-    its absolute path. The three kinds of directory themselves are written
-    <build>, <root> and <include>.
+    its absolute path. The tree and the build directory themselves are written
+    <root> and <build>, and an include directory outside them <include>.
 
     The include directories are those given, as the options spell them, a
     relative one read from build, and clang's own lib/clang/<version>/include
@@ -607,8 +607,8 @@ class KeyPaths:
 
         builtin = _BUILTIN_DIR.match(full)
         dirs = [*self.includes, *([builtin[1]] if builtin else [])]
-        holds, shared, up = max(map(from_dir, dirs), default=(False, 0, 0))
-        if not holds and shared < 2:
+        _, shared, up = max(map(from_dir, dirs), default=(False, 0, 0))
+        if shared < 2:
             return full
         return b"/".join([b"<include>", *[b".."] * -up, *parts[shared:]])
 

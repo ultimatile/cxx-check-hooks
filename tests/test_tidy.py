@@ -977,9 +977,10 @@ def warning_function(name):
 def dependent(project):
     """A function that gives a copy of the fixture, at name, whose sources use
     a dependency through the include directory dep, a relative one read from
-    the source tree, configured; its clang-tidy warns about the initializers of
-    unnamed structs, `0` for a pointer and #pragma message in every header, or
-    with system_headers about typedefs, in system headers too."""
+    the source tree, configured; its clang-tidy warns in every header about
+    #pragma message, the initializers of unnamed structs and `0` for a pointer,
+    or with system_headers about #pragma message and typedefs, in system headers
+    too."""
     need("cmake", "ninja", "clang-tidy-wheel")
 
     def make(dep, name="fx", system_headers=False):

@@ -332,7 +332,6 @@ def warned(msg, path=FILE, line=b"7"):
         # Spellings of the directory, a relative one read from the build directory.
         ([b"/opt/x/..//dep-1.0/./include/"], DEP + b"/x.h", b"<include>/x.h"),
         ([b"../../rel/"], b"../../rel/x.h", b"<include>/x.h"),
-        ([b"/"], b"/opt/x.h", b"<include>/opt/x.h"),
         # No directory holds the file: the one that shares the deepest parent.
         ([DEP], b"/opt/dep-1.0/src/x.h", b"<include>/../src/x.h"),
         ([DEP, b"/opt/include"], b"/opt/dep-1.0/src/x.h", b"<include>/../src/x.h"),
@@ -349,6 +348,7 @@ def warned(msg, path=FILE, line=b"7"):
         # Only / is shared.
         ([DEP], b"/abs/x.h", b"/abs/x.h"),
         ([], b"/abs/x.h", b"/abs/x.h"),
+        ([b"/"], b"/abs/x.h", b"/abs/x.h"),
         # clang's own headers, wherever clang-tidy is installed.
         ([], b"/env/data/lib/clang/23/include/stddef.h", b"<include>/stddef.h"),
         ([b"/env"], b"/env/lib64/clang/21/include/a/b.h", b"<include>/a/b.h"),
@@ -356,6 +356,7 @@ def warned(msg, path=FILE, line=b"7"):
         ([DEP], R[:-1], b"<root>"),
         ([DEP], B[:-1], b"<build>"),
         ([DEP], DEP, b"<include>"),
+        ([R + b"include"], R + b"include", b"include"),
     ],
 )
 def test_key_path(includes, p, expected):
