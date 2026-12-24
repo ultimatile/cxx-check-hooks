@@ -12,7 +12,6 @@ from pathlib import Path
 from conftest import ORACLE, stops, write_script
 
 from cxx_check_hooks import system_includes as si
-from cxx_check_hooks import tidy
 
 SEARCH = """clang -cc1 ...
 #include "..." search starts here:
@@ -126,10 +125,7 @@ def test_spelled_dirs_keeps_spellings():
     for option in every:
         assert si.spelled_dirs([option, "../a/./b/"]) == ["../a/./b/"]
         assert si.spelled_dirs([option + "/c"], joined=every) == ["/c"]
-    # By default only -I and -F are read joined, and the tidy hook leaves out one.
-    assert si.spelled_dirs(["-iframeworkwithsysroot", "/f"], joined=every) != []
-    joined = tidy._JOINED_DIR_OPTIONS
-    assert si.spelled_dirs(["-iframeworkwithsysroot", "/f"], joined=joined) == []
+    # By default only -I and -F are read joined.
     assert si.spelled_dirs(["-isystem/c", "-I/a", "-F/b"]) == ["/a", "/b"]
     assert si.spelled_dirs(["-I", "/a", "-I/a", "-I"]) == ["/a", "/a"]
 

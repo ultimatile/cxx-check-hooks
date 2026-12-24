@@ -953,6 +953,26 @@ def test_same_place(tmp_path):
     assert tidy._same_place(gone, gone)
 
 
+def test_include_dirs():
+    commands = [
+        b'c++ -I/a "-I/with space" -isystem ../b -iquote/c -c /r/x.cpp',
+        b"c++ -isystem/d -iframework /e -F/f -c /r/y.cpp",
+        # Options that are not read name no directory.
+        b"c++ -iframeworkwithsysroot /g -isystem-after /h -Xclang -iquote -Xclang /i",
+    ]
+    dirs = {b"/a", b"/with space", b"../b", b"/c", b"/d", b"/e", b"/f", b"/s"}
+    assert tidy._include_dirs(commands, ["-nostdinc++", "-isystem", "/s"]) == dirs
+
+
+def warning_function(name):
+    """A C++ function whose unnamed struct modernize-use-designated-initializers
+    warns about."""
+    return (
+        f"inline int {name}() {{\n  struct {{ double v; int r; }} s{{1.0, 2}};\n"
+        "  return s.r;\n}\n"
+    )
+
+
 @pytest.fixture
 def dependent(project):
     """A function that gives a copy of the fixture, at name, whose sources use
@@ -978,10 +998,11 @@ def dependent(project):
                 "target_include_directories(fixture PRIVATE ${CMAKE_SOURCE_DIR}/${DEP})\n"
                 "target_compile_options(fixture PRIVATE -iquote${CMAKE_SOURCE_DIR}/${DEP}/../quoted)\n",
                 "include/fixture/shared.hpp": "#pragma once\n#pragma message(__FILE__)\n"
-                "inline int shared() {\n  struct { double v; int r; } s{1.0, 2};\n  return s.r;\n}\n",
+                + warning_function("shared"),
                 "source/a.cpp": '#include <stddef.h>\n#include <dep.hpp>\n#include "quoted.hpp"\n'
                 '#include "../include/fixture/shared.hpp"\n'
-                "int f() {\n  struct { double v; int r; } s{1.0, 2};\n  return s.r + shared() + dep();\n}\n",
+                + warning_function("own")
+                + "int f() { return own() + shared() + dep(); }\n",
                 "source/b.cpp": '#include "fixture/shared.hpp"\nint g() { return shared(); }\n',
             }
         )
@@ -996,10 +1017,10 @@ def write_dependency(prefix):
         prefix,
         {
             "include/dep.hpp": '#pragma once\n#include "../src/deep.hpp"\n'
-            "inline int dep() {\n  struct { double v; int r; } s{1.0, 2};\n  return s.r;\n}\n",
+            + warning_function("dep"),
             "quoted/quoted.hpp": "#pragma once\ninline int *quoted() { return 0; }\n",
             "src/deep.hpp": "#pragma once\n#pragma message(__FILE__)\n"
-            "inline int deep() {\n  struct { double v; int r; } s{1.0, 2};\n  return s.r;\n}\n",
+            + warning_function("deep"),
         },
     )
 
