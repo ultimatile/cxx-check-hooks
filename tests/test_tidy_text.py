@@ -1,7 +1,11 @@
 """The text functions of the baseline check, against the awk programs they
-reproduce. Expected values are written out by hand from the awk's rules."""
+reproduce. Expected values are written out by hand from the awk's rules, but
+for the paths of `warning` keys, which the awk writes otherwise: KeyPaths,
+distinct_warnings and warning_key follow the README's "The baseline"."""
 
 from __future__ import annotations
+
+import itertools
 
 import pytest
 
@@ -226,6 +230,11 @@ def test_canon():
     assert tt.canon(b".") == b"."
 
 
+def test_absolute():
+    assert tt.absolute(b"../rel/./x.h", b"/b/build") == b"/b/rel/x.h"
+    assert tt.absolute(b"/r//a/../x.h", b"/b/build") == b"/r/x.h"
+
+
 def test_parse_warnings():
     raw = (
         b"/r/a.cpp:3:5: warning: first part\n"
@@ -293,13 +302,357 @@ def test_parse_suppressed():
         tt.parse_suppressed(b"", [a], B, R)
 
 
-def test_warning_key():
-    w = (R + b"source/a.cpp", b"3", b"1", b"a-b", b"msg")
-    assert (
-        tt.warning_key(w, b"  code\r", B, R) == b"warning\tsource/a.cpp\ta-b\tmsg\tcode"
+DEP = b"/opt/dep-1.0/include"
+
+
+def key_paths(*includes, build=B, root=R):
+    return tt.KeyPaths(build, root, includes)
+
+
+FILE = R + b"include/t.h"
+
+
+def warned(msg, path=FILE, line=b"7"):
+    return (path, line, b"5", b"a-b", msg)
+
+
+@pytest.mark.parametrize(
+    "includes, p, expected",
+    [
+        ([], R + b"source/../include/x.h", b"include/x.h"),
+        ([], b"include/x.h", b"<build>/include/x.h"),
+        # The tree and the build directory come before an include directory in them.
+        ([R + b"include", B + b"include"], R + b"include/x.h", b"include/x.h"),
+        ([R + b"include", B + b"include"], B + b"include/x.h", b"<build>/include/x.h"),
+        ([DEP], DEP + b"/sub/x.h", b"<include>/sub/x.h"),
+        # The deepest directory that holds the file.
+        ([DEP, DEP + b"/sub"], DEP + b"/sub/x.h", b"<include>/x.h"),
+        # One that holds it comes before a deeper one that does not.
+        ([DEP, DEP + b"/a/b"], DEP + b"/a/x.h", b"<include>/a/x.h"),
+        # Spellings of the directory, a relative one read from the build directory.
+        ([b"/opt/x/..//dep-1.0/./include/"], DEP + b"/x.h", b"<include>/x.h"),
+        ([b"../../rel/"], b"../../rel/x.h", b"<include>/x.h"),
+        # No directory holds the file: the one that shares the deepest parent.
+        ([DEP], b"/opt/dep-1.0/src/x.h", b"<include>/../src/x.h"),
+        ([DEP, b"/opt/include"], b"/opt/dep-1.0/src/x.h", b"<include>/../src/x.h"),
+        ([DEP], b"/opt/dep-1.0/include2/x.h", b"<include>/../include2/x.h"),
+        # Of several that share it, the nearest.
+        (
+            [b"/opt/dep-1.0/a/b", DEP, b"/opt/dep-1.0/a"],
+            b"/opt/dep-1.0/src/x.h",
+            b"<include>/../src/x.h",
+        ),
+        # One of the tree's own can be that one.
+        ([R + b"include"], b"/r/sibling/x.h", b"<include>/../../sibling/x.h"),
+        ([DEP], b"/opt/other/x.h", b"<include>/../../other/x.h"),
+        # Only / is shared.
+        ([DEP], b"/abs/x.h", b"/abs/x.h"),
+        ([], b"/abs/x.h", b"/abs/x.h"),
+        ([b"/"], b"/abs/x.h", b"/abs/x.h"),
+        ([DEP, b"/"], b"/opt/dep-1.0/src/x.h", b"<include>/../src/x.h"),
+        # clang's own headers, wherever clang-tidy is installed.
+        ([], b"/env/data/lib/clang/23/include/stddef.h", b"<include>/stddef.h"),
+        ([b"/env"], b"/env/lib64/clang/21/include/a/b.h", b"<include>/a/b.h"),
+        ([], b"/env/lib/clang/21.1.6/include/x.h", b"<include>/x.h"),
+        ([], R + b".venv/lib/clang/23/include/x.h", b"<include>/x.h"),
+        (
+            [],
+            b"/opt/library/clang/21/include/x.h",
+            b"/opt/library/clang/21/include/x.h",
+        ),
+        ([], b"/opt/lib/clang/foo/include/x.h", b"/opt/lib/clang/foo/include/x.h"),
+        ([], R + b"lib/clang/1../include/x.h", b"lib/clang/1../include/x.h"),
+        # A directory itself.
+        ([DEP], R[:-1], b"<root>"),
+        ([DEP], B[:-1], b"<build>"),
+        ([DEP], DEP, b"<include>"),
+        ([R + b"include"], R + b"include", b"include"),
+    ],
+)
+def test_key_path(includes, p, expected):
+    for order in itertools.permutations(includes):
+        assert key_paths(*order).path(p) == expected
+
+
+def test_key_paths_reads_directories_without_a_final_slash():
+    k = key_paths(build=B[:-1], root=R[:-1])
+    assert k.path(R + b"a.cpp") == b"a.cpp"
+    assert k.path(R[:-1] + b"2/a.cpp") == R[:-1] + b"2/a.cpp"
+    assert k.path(b"x.h") == b"<build>/x.h"
+
+
+def test_key_paths_with_the_build_directory_in_the_tree():
+    k = key_paths(R + b"build/include", build=R + b"build/")
+    assert k.path(R + b"build/include/x.h") == b"<build>/include/x.h"
+    assert k.path(b"../include/x.h") == b"include/x.h"
+    in_message = b"in /r/root/build, /r/root/build/x.h:3 and /r/root/build2/x.h"
+    assert k.message(in_message, FILE) == b"in <build>, <build>/x.h and build2/x.h"
+
+
+def test_every_spelling_of_a_file_has_one_name():
+    k = key_paths(DEP, DEP + b"/sub", b"/opt/z")
+    file = b"/opt/dep-1.0/src/x.h"
+    for p in (
+        file,
+        DEP + b"/../src/x.h",
+        DEP + b"/sub/../../src/x.h",
+        b"/opt/z/../dep-1.0/src/x.h",
+    ):
+        assert k.path(p) == b"<include>/../src/x.h"
+        located = b"(unnamed at " + p + b":3:4)"
+        assert k.message(located, FILE) == b"(unnamed at <include>/../src/x.h)"
+        assert k.identity(located, FILE) == b"(unnamed at \0" + file + b"\0:3:4\0)"
+
+
+def test_key_path_does_not_name_the_prefix():
+    def names(prefix):
+        k = key_paths(prefix + b"/include", b"/usr/include")
+        return [k.path(prefix + p) for p in (b"/include/a/x.h", b"/src/y.h")]
+
+    expected = [b"<include>/a/x.h", b"<include>/../src/y.h"]
+    assert names(b"/opt/dep-1.0") == names(b"/home/u/dep-1.1") == expected
+
+
+@pytest.mark.parametrize(
+    "msg, expected",
+    [
+        (b"no path here", b"no path here"),
+        # The names LLVM 21 and 23 give, and a lambda's.
+        (
+            b"to '(unnamed struct at /r/root/source/a.cpp:4:3)'",
+            b"to '(unnamed struct at source/a.cpp)'",
+        ),
+        (
+            b"to 'struct (unnamed at /r/root/source/a.cpp:4:3)'",
+            b"to 'struct (unnamed at source/a.cpp)'",
+        ),
+        (
+            b"'(anonymous union at /b/build/x.h:1:2)'",
+            b"'(anonymous union at <build>/x.h)'",
+        ),
+        (
+            b"f<(lambda at /opt/dep-1.0/include/x.h:1:2), (lambda at ../../rel dir/y (1).h:3:4)>",
+            b"f<(lambda at <include>/x.h), (lambda at /rel dir/y (1).h)>",
+        ),
+        (
+            b"(unnamed at /opt/dep-1.0/src/x.h:1:2)",
+            b"(unnamed at <include>/../src/x.h)",
+        ),
+        (b"(unnamed at /abs/x.h:1:2)", b"(unnamed at /abs/x.h)"),
+        (b"(unnamed at /abs/my dir/x.h:1:2)", b"(unnamed at /abs/my dir/x.h)"),
+        # Text that looks like the start of one is kept, whatever follows it.
+        (
+            b"(lambda at first) differs (/r/root/a.cpp:1:2)",
+            b"(lambda at first) differs (a.cpp)",
+        ),
+        (
+            b"(lambda at first) (lambda at /r/root/a.cpp:1:2)",
+            b"(lambda at first) (lambda at a.cpp)",
+        ),
+        (
+            b"(unnamed at /env/lib/clang/23/include/x.h:1:2)",
+            b"(unnamed at <include>/x.h)",
+        ),
+        # Paths that are no type's location, spelled from a known directory.
+        (b"/r/root/source/../include/x.h", b"include/x.h"),
+        (b"/opt/dep-1.0/include/../src/x.h", b"<include>/../src/x.h"),
+        (b"/env/lib/clang/23/include/x.h", b"<include>/x.h"),
+        (b"see /r/root/a.cpp:12: note", b"see a.cpp: note"),
+        (b"see '/r/root/a.cpp:12:3', /b/build/x.h", b"see 'a.cpp', <build>/x.h"),
+        (b"in '/r/root' and /b/build", b"in '<root>' and <build>"),
+        (b"in '/opt/dep-1.0/include'", b"in '<include>'"),
+        (b"[/r/root] {/r/root/a.cpp:3} </b/build>", b"[<root>] {a.cpp} <<build>>"),
+        # As the option spells the directory, or without its . and dir/.. steps.
+        (b"/opt/x/../dep-2.0/include/x.h", b"<include>/x.h"),
+        (b"/opt/dep-2.0/include/x.h", b"<include>/x.h"),
+        # A directory whose name holds what ends a path elsewhere.
+        (b"/opt/my deps/c++ (1)/x.h:3", b"<include>/x.h"),
+        (b"/opt/my deps/x.h", b"<include>/x.h"),
+        # A directory or a file at the end of a sentence.
+        (b"in /r/root.", b"in <root>."),
+        (b"in `/r/root`, /b/build?!", b"in `<root>`, <build>?!"),
+        (b"see /r/root/a.cpp.", b"see a.cpp."),
+        (b"see /r/root/a.cpp:3.", b"see a.cpp."),
+        (b"in /r/root/... or /r/root/.x", b"in <root>... or .x"),
+        (b"-DX=/r/root/a.cpp|/r/root", b"-DX=a.cpp|<root>"),
+        # A number is a line only where no word goes on.
+        (b"/r/root/a:12ms", b"a:12ms"),
+        (b"/r/root/a:12\xc2\xb5s", b"a:12\xc2\xb5s"),
+        # Read up to a space past the directory's name.
+        (b"'/r/root/my dir/x.h:3:4'", b"'my dir/x.h:3:4'"),
+        # What the hook does not read: a relative path, one after a letter, and
+        # one from no known directory, whatever name path() has for it.
+        (b"../../rel/x.h:3", b"../../rel/x.h:3"),
+        (b"-I/r/root/include", b"-I/r/root/include"),
+        (b"/opt/dep-1.0/src/x.h:3:4", b"/opt/dep-1.0/src/x.h:3:4"),
+        (b"use /opt/dep-1.0/bin/foo", b"use /opt/dep-1.0/bin/foo"),
+        (b"/r/root2/x.h:1:2", b"/r/root2/x.h:1:2"),
+        (b"/r/root.old/x.h", b"/r/root.old/x.h"),
+        (b"docs/foo@/r/root/a.h", b"docs/foo@/r/root/a.h"),
+        (b"a\r/r/root/a.h:3", b"a\r/r/root/a.h:3"),
+        (b"/c/r/root/x.h", b"/c/r/root/x.h"),
+        (b"a / b // c /tmp/../x 1/2:3", b"a / b // c /tmp/../x 1/2:3"),
+        (b"\xff\xfe '/r/root/\xff.h'", b"\xff\xfe '\xff.h'"),
+    ],
+)
+def test_key_message(msg, expected):
+    k = key_paths(
+        DEP, b"/opt/my deps/c++ (1)", b"/opt/x/../dep-2.0/include", b"/opt/my deps"
     )
-    assert tt.warning_key(w, b"   ", B, R) == b"warning\tsource/a.cpp\ta-b\tmsg\t-"
-    assert tt.warning_key(w, None, B, R) == b"warning\tsource/a.cpp\ta-b\tmsg\t-"
+    assert k.message(msg, FILE) == expected
+
+
+def test_key_message_names_the_file_the_warning_is_in():
+    """As __FILE__ does; the same path in another file's warning stays."""
+    file = b"/opt/my dep/src/x (1).h"
+    k = key_paths(b"/opt/my dep/include")
+    assert k.message(file + b":3:4", file) == b"<include>/../src/x (1).h"
+    assert k.message(b"in " + file + b".", file) == b"in <include>/../src/x (1).h."
+    assert k.message(file, FILE) == file
+    assert k.message(file + b"pp", file) == file + b"pp"
+
+
+def test_key_message_with_another_spelling_of_that_file():
+    k = key_paths(DEP)
+    file = b"/opt/dep-1.0/src/x.h"
+    assert k.message(b"/opt/dep-1.0/a/../src/x.h:3", file) == b"<include>/../src/x.h"
+
+
+def test_key_message_reads_the_longest_name():
+    k = key_paths(b"/opt/my", b"/opt/my inc")
+    assert k.message(b"/opt/my inc/x.h:1:2", FILE) == b"<include>/x.h"
+    k = key_paths(b"/opt/my inc 2")
+    assert k.message(b"/opt/my inc 2/x.h:1:2", b"/opt/my inc") == b"<include>/x.h"
+
+
+def test_key_message_names_a_file_ending_like_a_line():
+    k, file = key_paths(), R + b"x:123"
+    assert k.message(file, file) == b"x:123"
+    assert k.message(file + b":4:5", file) == b"x:123"
+
+
+def test_key_message_in_a_tree_with_special_characters():
+    k = key_paths(build=b"/w/my c++ (1)/build/", root=b"/w/my c++ (1)/")
+    assert k.message(b"'/w/my c++ (1)/a.cpp'", FILE) == b"'a.cpp'"
+    assert k.message(b"/w/my c++ (1)/build is here", FILE) == b"<build> is here"
+    assert k.message(b"/w/my c++ (1)2/a.cpp", FILE) == b"/w/my c++ (1)2/a.cpp"
+
+
+def test_distinct_warnings():
+    k = key_paths(DEP, b"/opt/other/include")
+    two_routes = [
+        warned(b"(unnamed at /r/root/include/x.h:3:4)"),
+        warned(b"(unnamed at /r/root/source/../include/x.h:3:4)"),
+    ]
+    bare = [
+        warned(b"/r/root/include/x.h", line=b"8"),
+        warned(b"/r/root/source/../include/x.h", line=b"8"),
+    ]
+    # Two positions in one file, and two files whose names in keys are equal.
+    apart = [
+        warned(b"(lambda at /r/root/source/a.cpp:3:4)"),
+        warned(b"(lambda at /r/root/source/a.cpp:9:4)"),
+        warned(b"(lambda at " + DEP + b"/x.h:3:4)"),
+        warned(b"(lambda at /opt/other/include/x.h:3:4)"),
+        warned(b"(lambda at " + DEP + b"/x.h:3:4)", path=R + b"include/u.h"),
+    ]
+    # One file, whose path only one of the messages spells from a known directory.
+    keys_differ = [
+        warned(b"see " + DEP + b"/../src/x.h", line=b"9"),
+        warned(b"see /opt/dep-1.0/src/x.h", line=b"9"),
+    ]
+    # A file before a !, and a directory whose name ends in one.
+    apart += [*keys_differ, warned(b"/r/root/a!"), warned(b"/r/root/a!/")]
+    # A file whose name ends like a line number, and that line of another.
+    numbered = R + b"x:12"
+    apart += [warned(numbered, numbered), warned(R + b"./x:12", numbered)]
+    warnings = [*two_routes, *bare, *apart]
+    assert tt.distinct_warnings(warnings, k) == [two_routes[0], bare[0], *apart]
+
+
+# Where the tree, the build directory and a dependency lie.
+LAYOUTS = [
+    {"@R": b"/w/proj", "@B": b"/w/proj/build", "@D": b"/opt/dep-1.0"},
+    {"@R": b"/home/u/my src (2)", "@B": b"/tmp/b x", "@D": b"/srv/a, b/dep 2"},
+    {"@R": b"/p.q+r", "@B": b"/p.q+r/out", "@D": b"/usr/local/Cellar/dep/1.1"},
+]
+SPELLED = ["@R", "@R/s/a.cpp", "@R/s/../include/x.h", "@B", "@B/gen/y.h"]
+SPELLED += ["@D/include", "@D/include/d.h", "@D/include/../src/e.h"]
+
+
+def placed(text, layout):
+    data = text.encode()
+    for name, directory in layout.items():
+        data = data.replace(name.encode(), directory)
+    return data
+
+
+def test_keys_do_not_depend_on_where_things_lie():
+    """Every spelling of a path, between everything a path can follow and end
+    at, and in a type's location, gives one key in each layout."""
+    around = ["f<(lambda at %s:1:2)>", "'struct (unnamed at %s:4:5)'"]
+    befores = ["", *" '`([<{=:;,|"]
+    afters = ["", *" '`)]>},:;|.!?", ":3", ":3:4", ":3.", "...", " and"]
+    around += [f"{b}%s{a}" for b in befores for a in afters]
+    names = {
+        "@R/s/a.cpp": b"s/a.cpp",
+        "@D/src/e.h": b"<include>/../src/e.h",
+    }
+    for text in (a % s for a in around for s in SPELLED):
+        for file, name in names.items():
+            keys = set()
+            for layout in LAYOUTS:
+                k = tt.KeyPaths(
+                    layout["@B"],
+                    layout["@R"],
+                    [placed(d, layout) for d in ("@D/include", "@R/include", "@B/gen")],
+                )
+                w = warned(placed(text, layout), path=placed(file, layout))
+                keys.add(tt.warning_key(w, b"code", k))
+            assert len(keys) == 1, (text, keys)
+            assert keys.pop().startswith(b"warning\t" + name + b"\t")
+
+
+def test_warnings_taken_as_one_have_one_key():
+    k = key_paths(b"/o/i", b"/o/i:1", b"/o/i j", build=b"/r/b", root=b"/r")
+    parts = [b"/r", b"/o/i", b"/o/i:1", b"/o/i j", b"/x", b"/..", b"/.", b"/", b":1"]
+    parts += [b" ", b"!", b"(", b")", b"(lambda at ", b"/lib/clang/1/include"]
+    for file in (b"/r/x", b"/r/x:1", b"/o/a b"):
+        key_of = {}
+        for some in itertools.product([*parts, file], repeat=3):
+            w = warned(b"".join(some), path=file)
+            key = tt.warning_key(w, b"code", k)
+            assert key_of.setdefault(k.identity(w[4], file), key) == key, w[4]
+
+
+def test_moving_lines_changes_no_key():
+    k = key_paths()
+
+    def keys(shift):
+        raw = b"".join(
+            b"/r/root/include/t.h:%d:5: warning: bad (lambda at /r/root/source/%s:%d:%d) [a-b]\n"
+            % (7 + shift, route + b"a.cpp", line + shift, column)
+            for line, column in ((3, 4), (9, 4), (9, 30))
+            for route in (b"", b"../source/")
+        )
+        warnings, _ = tt.parse_warnings(raw, B[:-1])
+        return tt.count_keys(
+            tt.warning_key(w, b"code", k) for w in tt.distinct_warnings(warnings, k)
+        )
+
+    assert keys(0) == [
+        b"3\twarning\tinclude/t.h\ta-b\tbad (lambda at source/a.cpp)\tcode"
+    ]
+    assert keys(5) == keys(0)
+
+
+def test_warning_key():
+    w = (DEP + b"/x.h", b"3", b"1", b"a-b", b"in /r/root/a.h:3")
+    k = key_paths(DEP)
+    key = b"warning\t<include>/x.h\ta-b\tin a.h\t"
+    assert tt.warning_key(w, b"  code\r", k) == key + b"code"
+    assert tt.warning_key(w, b"   ", k) == key + b"-"
+    assert tt.warning_key(w, None, k) == key + b"-"
 
 
 def test_count_keys_and_diff():
