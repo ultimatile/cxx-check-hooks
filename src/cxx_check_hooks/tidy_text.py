@@ -6,6 +6,7 @@ baseline unchanged, whatever its encoding.
 
 from __future__ import annotations
 
+import itertools
 import os
 import re
 from collections import Counter
@@ -627,7 +628,8 @@ class KeyPaths:
             share, the empty one before the first / included, and minus the ..
             steps from d."""
             steps = d.split(b"/")
-            shared = len(os.path.commonprefix([parts, steps]))
+            pairs = zip(parts, steps)
+            shared = len(list(itertools.takewhile(lambda ab: ab[0] == ab[1], pairs)))
             return shared == len(steps), shared, shared - len(steps)
 
         _, shared, up = max(map(from_dir, self.includes), default=(False, 0, 0))
